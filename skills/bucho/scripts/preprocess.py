@@ -49,7 +49,6 @@ from __future__ import annotations
 import argparse
 import glob
 import json
-import mmap
 import os
 import re
 import subprocess
@@ -231,17 +230,6 @@ def session_key(info: FileInfo, sid: Optional[str]) -> str:
     if info.subagent:
         return info.stem
     return sid or info.stem
-
-
-def file_contains(path: str, needles: List[bytes]) -> List[bytes]:
-    try:
-        with open(path, "rb") as f:
-            if os.fstat(f.fileno()).st_size == 0:
-                return []
-            with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
-                return [n for n in needles if mm.find(n) >= 0]
-    except (OSError, ValueError):
-        return []
 
 
 # ---------------------------------------------------------------- range
@@ -735,14 +723,8 @@ def _run(args) -> int:
 
     # 2. 飛ばしたファイルに、選ばれたセッションの行があれば補完する。
     if skipped and selected:
-        needles = {sid.encode("utf-8"): sid for sid in selected}
         for info in skipped:
-            if info.subagent:
-                hits = [info.stem] if info.stem in selected else []
-            else:
-                hits = [needles[n] for n in file_contains(info.path, list(needles))]
-            if hits:
-                scan_file(info, args.max_line_bytes, scans, set(hits), warnings)
+            scan_file(info, args.max_line_bytes, scans, selected, warnings)
 
     for sid in rng.sessions:
         if not any(sid == k or sid in stems_of(scans[k]) for k in scans):

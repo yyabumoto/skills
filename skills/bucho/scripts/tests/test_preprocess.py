@@ -273,9 +273,16 @@ class SessionGroupingTest(Base):
         b = shutil.copy(fx("resumed_b.jsonl"), proj)
         old = datetime(2026, 11, 20, tzinfo=timezone.utc).timestamp()
         new = datetime(2026, 11, 26, tzinfo=timezone.utc).timestamp()
-        os.utime(a, (old, old))
+        other = shutil.copy(fx("multi_session.jsonl"), proj)
+        mention = os.path.join(proj, "mention.jsonl")
+        with open(mention, "w", encoding="utf-8") as f:
+            f.write(line(type="user", uuid="o1", sessionId="s-other", timestamp="2026-11-19T08:00:00Z",
+                         message={"role": "user", "content": "s-resumed の続きについて"}))
+        for p in (a, other, mention):
+            os.utime(p, (old, old))
         os.utime(b, (new, new))
         _, sessions = self.run_pp("--root", os.path.join(self.tmp, "root"), "--since", "2026-11-24T00:00:00Z")
+        self.assertEqual(set(sessions), {"s-resumed"})
         s = sessions["s-resumed"]
         self.assertEqual(sorted(s["files"]), ["proj/resumed_a.jsonl", "proj/resumed_b.jsonl"])
         self.assertEqual(s["parse"]["duplicate_lines"], 2)
