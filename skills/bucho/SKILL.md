@@ -1,0 +1,104 @@
+---
+name: bucho
+description: 開発フローのスキル migiude を改善するための監査。過去の Claude Code のセッション履歴（~/.claude/projects の JSONL）のうち migiude が読み込まれたセッションを前処理スクリプトで要約し、サブエージェントで並列に分析して、根拠付きの改善提案（追加、強化・書き直し、削除・緩和）をレポートにまとめる。ユーザーが ID で選んだ提案だけ migiude を書き換えて PR を作り、個人の CLAUDE.md・rules・メモリから migiude でカバー済みの記述を削除する。skills リポジトリの中で手動で起動する。「bucho」「/bucho」「migiude を監査して」「過去のセッションから migiude の改善点を探して」「migiude の改善提案を出して」のような依頼で発動する。migiude を使った開発の依頼、変更内容が決まっている migiude の修正、セッション履歴の単なる検索には使わない。
+---
+
+# bucho: migiude の監査
+
+migiude を良くするための監査。過去のセッションで migiude が守られなかった・足りなかった・過剰だった箇所を、セッションの実例を根拠に提案する。
+
+- skills リポジトリ（migiude の配布元）の中で実行することを想定している。起動したリポジトリが skills リポジトリかどうかは機械的に判定しない。
+- 起動は手動のみ。
+- レポート、所見、コミット、PR の文章は `skills/migiude/references/writing.md` に従う（日本語、常体、経緯を書かない）。
+
+## 1. 範囲を決める
+
+次の順で決める。既定の範囲は設けない。
+
+1. ユーザーが範囲（セッション ID、パス、プロジェクト、期間）を指定していれば、それを前処理スクリプトの引数にする（`--session`、`--path`、`--project`、`--since`、`--until`）。
+2. 指定がなく、ユーザーが記録の場所を指定していて、記録に前回の監査位置（`cursor`）があれば、`--since <cursor>` で読む。記録の形式は [references/formats.md](references/formats.md) の「記録ファイル」。
+3. どちらもなければ、範囲をユーザーに聞く。聞くときは指定のしかたの例（「12 月 1 日以降」「このプロジェクトの直近 1 週間」「セッション ID」）を添える。
+
+記録の場所は、ユーザーが指定したときだけ使う。指定がなければ聞かず、保存しない前提で進める。
+
+前回までの `pending`（返事の無かった）提案は、範囲に関わらず記録から一覧に戻す（[references/audit.md](references/audit.md) の「集約の手順」7）。範囲は新しい根拠を探すためのもので、保留中の提案を出すかどうかには関わらない。
+
+## 2. 前処理
+
+1. `git fetch origin --tags` を実行する（版の照合と PR の派生元に使う）。
+2. 出力先を一時フォルダに作る（`mktemp -d`）。
+3. 次を実行する。スクリプトはこのスキルのディレクトリの `scripts/preprocess.py`。見つからなければリポジトリの `skills/bucho/scripts/preprocess.py` を使う。
+
+   ```bash
+   python3 <scripts>/preprocess.py <範囲の引数> --repo . --only-migiude --out-dir "<一時フォルダ>"; echo "exit=$?"
+   ```
+
+4. 終了コードと `index.json` の `warnings`、`totals` の `bad_json_lines`・`oversized_lines` を確かめる。壊れた行・巨大な行が多いセッションは、レポートの「対象」の節に件数を書く。
+5. 最新の migiude（`origin/main`）を一時フォルダに展開する。`tar -x -C` は展開先が無いと失敗するので、先に展開先を作る。展開後の migiude は `<一時フォルダ>/migiude-latest/skills/migiude` にある（このパスを 3 のブリーフと 7 で使う）。
+
+   ```bash
+   mkdir -p "<一時フォルダ>/migiude-latest" && git archive origin/main skills/migiude | tar -x -C "<一時フォルダ>/migiude-latest"; echo "exit=$?"
+   test -f "<一時フォルダ>/migiude-latest/skills/migiude/SKILL.md"; echo "exit=$?"
+   ```
+
+   パイプの終了コードは `tar` のものなので、`git archive` が失敗しても（ref が無いなど）0 になり、展開先が空のまま残る。そのため展開の後に `SKILL.md` があるかを `test -f` で確かめる。どちらかの終了コードが 0 でなければ、原因を伝えて止める。空の展開先のまま進むと、3 の分析も 7 の照合も誤る。
+6. migiude が読み込まれたセッションが 0 件なら、その旨と範囲を伝え、3（分析）を飛ばす。
+   - 記録に `pending` の提案があれば、4〜6（集約、レポートと一覧、採否と PR）は記録の提案だけで行う。
+   - 無ければ 4〜6 も飛ばして 7（個人設定の削除）と 8（記録）に進む。レポートは「対象」「個人設定の削除」「削除候補」の節だけで書く（7 で消す前に対象を載せるため）。
+
+要約ファイルの各フィールドの意味は [references/audit.md](references/audit.md) の「要約ファイルの読み方」、出力のスキーマはスクリプトの docstring（`python3 <scripts>/preprocess.py --help` で引数）にある。
+
+## 3. 分析（サブエージェントに分担する）
+
+- `index.json` から、migiude が読み込まれたセッションを、版（`migiude_version.tag`）とプロジェクトでまとめて束ねる。束ね方は [references/audit.md](references/audit.md) の「束ね方」。
+- 必要な版の migiude を一時フォルダに展開する。2 の 5 と同じく、先に展開先を作り、展開の後に `SKILL.md` があるかを確かめる。無ければ原因を伝えて止める。
+
+  ```bash
+  mkdir -p "<一時フォルダ>/migiude-<tag>" && git archive <tag> skills/migiude | tar -x -C "<一時フォルダ>/migiude-<tag>"; echo "exit=$?"
+  test -f "<一時フォルダ>/migiude-<tag>/skills/migiude/SKILL.md"; echo "exit=$?"
+  ```
+
+  展開後の migiude は `<一時フォルダ>/migiude-<tag>/skills/migiude` にあり、このパスをブリーフの「そのセッションの時点の migiude」に入れる。
+- 束ごとにサブエージェントを立て、[references/audit.md](references/audit.md) の「ブリーフの雛形」を埋めて渡す。サブエージェントを裏で並列に動かせるなら並列にする。一度に動かすのは最大 8 体で、残りは終わり次第に立てる。
+- サブエージェントは migiude の書き換えも、ファイルの変更もしない。返すのは所見の一覧だけ。
+
+## 4. 集約
+
+[references/audit.md](references/audit.md) の「集約の手順」で、所見を統合・選別し、提案 P1, P2, … を作る。
+
+## 5. レポートと一覧
+
+- レポートを Markdown で書く。記録の場所が指定されていればそこ、なければ前処理で作った一時フォルダに置き、パスを伝える。形式は [references/formats.md](references/formats.md) の「レポート」。
+- チャットには ID 付きの一覧（[references/formats.md](references/formats.md) の「チャットの一覧」）を出し、「P1,P3 を採用」のように ID で選んでもらう。採否は bucho が決めない。
+
+## 6. 採否と PR
+
+- ユーザーが選んだ ID だけを採用する。文言の調整などの注文が付いたら、それに従う。1 件も採用されなければ PR は作らない。
+- 採用分は、起動したリポジトリの中で `origin/main` から worktree を切り、migiude（このリポジトリの `skills/migiude/`）を書き換える。進め方は migiude に従う（ブランチ名、Conventional Commits、意味単位のコミット、監督モード）。migiude のタスク定義は、採用した提案の「変更案」と「入る場所」から作る。文言の変更なので、取り返しがつく変更として扱われる。
+- 採用分は 1 本の PR にまとめ、提案ごとに 1 コミットにする。
+- PR 本文とコミットメッセージには、提案ごとに「〇〇となっていたため、〇〇に変更」程度の、変更前の状態と変更の理由だけを書く。件数、セッション ID、リポジトリ名、発言の抜粋は書かない。
+- リリースには関わらない（main へのマージで publish-skills のワークフローがタグを付ける）。
+
+## 7. 個人設定の削除
+
+監査のたびに行う（採用が 0 件でも、migiude が読み込まれたセッションが 0 件でも行う）。PR がある監査では PR の後に行う。手順は [references/cleanup.md](references/cleanup.md)。
+
+- 照合の相手は最新の migiude（`origin/main` の `skills/migiude/`。2 の 5 で展開したもの）。6 の PR はまだマージされていないので、照合に含めない。
+- 消すのは、効く場面が開発の依頼（migiude が発動する場面）に限られ、migiude ですでにカバーされている記述だけ。言語・文体・秘密情報・ツールの使い方のように場面を問わない記述は、migiude に同じルールがあっても消さない。
+- 消す対象をレポートの「個人設定の削除」の節に全文で載せてから消す。
+- リポジトリ内の CLAUDE.md / AGENTS.md は、削除候補としてレポートに載せるだけにする。
+
+## 8. 記録
+
+記録の場所が指定されたときだけ、監査の位置と提案の採否をそこに書く（[references/formats.md](references/formats.md) の「記録ファイル」）。指定がなければ保存しない。リポジトリには push しない。
+
+- 採否: ユーザーが ID で答えたら、選ばれた ID を `adopted`、それ以外の ID を `rejected` にする。返事が無いまま終えるときだけ、すべてを `pending` にする。前回保留から戻した提案も同じ。
+- 提案ごとに、一覧と PR に要る項目（種類、入る場所、要約、変更案、根拠の件数、根拠の `session_id` と `turn` の組）を残す。保留のまま次回に戻すときと、次回の集約で `adopted`・`rejected` の根拠を除くときに使う。
+- 前回保留から戻した提案は、前回の要素を `carried` にして今回の要素に引き継ぐ。
+- `cursor` は [references/formats.md](references/formats.md) の「cursor」の規則でだけ更新する。
+
+## 常に守ること
+
+- 採否は bucho が決めない。
+- 削除は、消す対象をレポートに載せてから行う。
+- セッションの要約にはトークンなどの秘密情報が含まれうる（伏せ字にしない）。レポートとサブエージェントの所見に、秘密情報を書き写さない。
