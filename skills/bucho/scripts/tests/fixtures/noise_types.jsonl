@@ -1,0 +1,7 @@
+{"type":"file-history-snapshot","messageId":"x-00","snapshot":{"trackedFileBackups":{}},"isSnapshotUpdate":false}
+{"type":"user","uuid":"n-01","sessionId":"s-noise","timestamp":"2026-11-07T09:00:00.000Z","cwd":"/work/docs","gitBranch":"main","version":"2.1.0","message":{"role":"user","content":"migiude の設計について教えて"}}
+{"type":"attachment","uuid":"n-02","sessionId":"s-noise","timestamp":"2026-11-07T09:00:00.100Z","cwd":"/work/docs","attachment":{"type":"hook_additional_context","content":"skill migiude is available. Base directory for this skill: /x/migiude"}}
+{"type":"api-request-blob","sessionId":"s-noise","timestamp":"2026-11-07T09:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"migiude を使って"},{"type":"tool_use","id":"tu_blob","name":"Skill","input":{"skill":"migiude"}},{"type":"tool_result","tool_use_id":"tu_blob","content":"Launching skill: migiude"}]}}
+{"type":"queue-operation","operation":"enqueue","sessionId":"s-noise","timestamp":"2026-11-07T09:00:01.500Z","content":"migiude"}
+{"type":"custom-title","sessionId":"s-noise","customTitle":"migiude の設計の相談"}
+{"type":"assistant","uuid":"n-03","sessionId":"s-noise","timestamp":"2026-11-07T09:00:05.000Z","cwd":"/work/docs","gitBranch":"main","version":"2.1.0","message":{"id":"msg_n1","role":"assistant","content":[{"type":"text","text":"migiude は開発フローのスキル。"}]}}

@@ -1,0 +1,3 @@
+{"type":"user","uuid":"rs-01","sessionId":"s-resumed","timestamp":"2026-11-19T09:00:00.000Z","cwd":"/work/app","message":{"role":"user","content":"最初の発言"}}
+{"type":"assistant","uuid":"rs-02","sessionId":"s-resumed","timestamp":"2026-11-19T09:00:05.000Z","cwd":"/work/app","message":{"id":"msg_rs1","role":"assistant","content":[{"type":"text","text":"了解。"}]}}
+{"type":"user","uuid":"rs-03","sessionId":"s-resumed","timestamp":"2026-11-19T09:10:00.000Z","cwd":"/work/app","message":{"role":"user","content":"二つ目の発言"}}

@@ -1,0 +1,6 @@
+{"type":"user","uuid":"as-01","sessionId":"s-split","timestamp":"2026-11-14T09:00:00.000Z","cwd":"/work/app","message":{"role":"user","content":"二つのファイルを読んで"}}
+{"type":"assistant","uuid":"as-02","sessionId":"s-split","timestamp":"2026-11-14T09:00:01.000Z","cwd":"/work/app","message":{"id":"msg_same","role":"assistant","content":[{"type":"text","text":"読む。"}]}}
+{"type":"assistant","uuid":"as-03","sessionId":"s-split","timestamp":"2026-11-14T09:00:01.100Z","cwd":"/work/app","message":{"id":"msg_same","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/work/app/a.txt"}}]}}
+{"type":"assistant","uuid":"as-04","sessionId":"s-split","timestamp":"2026-11-14T09:00:01.200Z","cwd":"/work/app","message":{"id":"msg_same","role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Read","input":{"file_path":"/work/app/b.txt"}}]}}
+{"type":"user","uuid":"as-05","sessionId":"s-split","timestamp":"2026-11-14T09:00:02.000Z","cwd":"/work/app","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"a"},{"type":"tool_result","tool_use_id":"t2","content":"b"}]}}
+{"type":"assistant","uuid":"as-06","sessionId":"s-split","timestamp":"2026-11-14T09:00:03.000Z","cwd":"/work/app","message":{"role":"assistant","content":[{"type":"text","text":"読んだ。"}]}}
