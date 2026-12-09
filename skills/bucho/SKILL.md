@@ -46,6 +46,8 @@ migiude を良くするための監査。過去のセッションで migiude が
    - 記録に `pending` の提案があれば、4〜6（集約、レポートと一覧、採否と PR）は記録の提案だけで行う。
    - 無ければ 4〜6 も飛ばして 7（個人設定の削除）と 8（記録）に進む。レポートは「対象」「個人設定の削除」「削除候補」の節だけで書く（7 で消す前に対象を載せるため）。
 
+前処理や後の手順が、読み取りや書き込みの拒否で止まったときは [references/troubleshooting.md](references/troubleshooting.md) を見る。手順ごとに必要なアクセスと、足りないときの症状と進め方がある。
+
 要約ファイルの各フィールドの意味は [references/audit.md](references/audit.md) の「要約ファイルの読み方」、出力のスキーマはスクリプトの docstring（`python3 <scripts>/preprocess.py --help` で引数）にある。
 
 ## 3. 分析（サブエージェントに分担する）
