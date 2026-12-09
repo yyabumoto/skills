@@ -7,7 +7,7 @@ bucho は、セッション履歴、個人の設定、skills リポジトリを�
 | 手順 | 対象 | 必要なアクセス | 足りないときの症状 |
 |---|---|---|---|
 | 2. 前処理 | `~/.claude/projects` | ディレクトリの一覧（`--project` と期間の指定で、プロジェクトのディレクトリを探すときに使う） | 対象が 0 件になる、または一覧が拒否される。`--path` でプロジェクトのディレクトリを直接渡すと、一覧なしで読める |
-| 2. 前処理 | `~/.claude/projects/<プロジェクト>/` の下の `*.jsonl` | 読み取り | `index.json` の `warnings` に `cannot open … Operation not permitted` が並び、`no sessions selected` で終わる。終了コードは 0 になる |
+| 2. 前処理 | `~/.claude/projects/<プロジェクト>/` の下の `*.jsonl` | 読み取り | 1 つも開けなければ終了コード 3 で、`index.json` の `warnings` に `cannot open … Operation not permitted` が並ぶ。一部だけ開けないときは終了コード 0 で、`totals.unreadable_files` に件数が入る |
 | 2. 前処理、3. 分析 | 一時フォルダ（前処理の出力先、migiude の展開先） | 作成と書き込み。サブエージェントからの読み取り | `mktemp -d` が失敗する。出力先を作れず前処理が止まる。サブエージェントが要約ファイルを読めない |
 | 2. 前処理 | skills リポジトリ | `git fetch origin --tags`（ネットワーク）と `git archive` | 版が `unknown` になる。展開先に `SKILL.md` が無い |
 | 3. 分析 | 元の JSONL | サブエージェントからの、該当の行の前後だけの読み取り | 前後の文脈を確かめられず、所見が「未確認」のまま 3 つの基準で落ちる |

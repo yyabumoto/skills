@@ -15,7 +15,7 @@
 出力（--out-dir の下）:
     index.json
         schema_version, generated_at, args, warnings,
-        totals {files, sessions, empty_sessions, migiude_sessions, bad_json_lines, oversized_lines},
+        totals {files, unreadable_files, sessions, empty_sessions, migiude_sessions, bad_json_lines, oversized_lines},
         sessions[] {session_id, detail, detail_bytes, project_cwd, started_at, ended_at,
                     migiude_loaded, migiude_version, signal_counts, stats}
     sessions/<sessionId>.json
@@ -40,14 +40,18 @@
     bad_json_lines と oversized_lines は files の各ファイルでの行番号（先頭の 20 件）。
     migiude が読み込まれていないセッションの migiude.version は null。
 
-終了コード: 0 は正常（警告や、選ばれたセッションが 0 件でも 0）。
-2 は引数の誤り、--root が無い、出力先が空でないとき。
+終了コード:
+    0  正常（警告や、選ばれたセッションが 0 件でも 0。開けないファイルが一部にあっても、1 つ以上開ければ 0）
+    2  引数の誤り、--root が無い、出力先が空でない、出力先を作れない・書けない（index.json を書かない）
+    3  読む対象のファイルを 1 つも開けなかった。候補のファイルが無いときも含む（index.json は書く）
+    1  想定外の例外
 """
 
 from __future__ import annotations
 
 import argparse
 import glob
+import itertools
 import json
 import os
 import re
@@ -64,6 +68,7 @@ SCHEMA_VERSION = 1
 MAX_LINE_NUMBERS = 20
 MAX_ERROR_EXCERPTS = 3
 MIGIUDE = "migiude"
+POSITIVE_ARGS = ("max_text", "max_excerpt", "max_line_bytes")
 # 会話のエントリになるイベント。これが 1 つも無いセッションは出力しない。
 CONVERSATION_KINDS = ("user_prompt", "command", "interrupt", "tool_use", "tool_result", "assistant_message")
 TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
@@ -208,10 +213,32 @@ class ScanInfo:
                 self.cwd_time = ts
 
 
+class Reads:
+    """開けたファイルと開けなかったファイル。同じファイルは 1 回だけ数える。"""
+
+    def __init__(self, warnings: List[str]):
+        self.warnings = warnings
+        self.opened: set = set()
+        self.unreadable: set = set()
+
+    def ok(self, path: str) -> None:
+        self.opened.add(path)
+
+    def fail(self, path: str, error: Exception) -> None:
+        if path not in self.unreadable:
+            self.unreadable.add(path)
+            self.warnings.append("cannot open %s: %s" % (path, getattr(error, "strerror", None) or error))
+
+
 def scan_file(info: FileInfo, limit: int, sessions: Dict[str, ScanInfo], only: Optional[set],
-              warnings: List[str]) -> None:
+              reads: Reads) -> None:
     try:
-        for _, line in iter_lines(info.path, limit):
+        lines = iter_lines(info.path, limit)
+        first = next(lines, None)
+        reads.ok(info.path)
+        if first is None:
+            return
+        for _, line in itertools.chain([first], lines):
             if line is None:
                 continue
             sid, ts, cwd = cf.scan_line(line)
@@ -224,7 +251,7 @@ def scan_file(info: FileInfo, limit: int, sessions: Dict[str, ScanInfo], only: O
                 sessions[key] = ScanInfo(key)
             sessions[key].add(info.index, cf.parse_timestamp(ts), cwd)
     except OSError as e:
-        warnings.append("cannot open %s: %s" % (info.path, e))
+        reads.fail(info.path, e)
 
 
 def session_key(info: FileInfo, sid: Optional[str]) -> str:
@@ -589,7 +616,7 @@ class SessionData:
         self.unknown_types: Dict[str, int] = {}
 
 
-def read_session(session_id: str, files: List[FileInfo], args) -> SessionData:
+def read_session(session_id: str, files: List[FileInfo], args, reads: Reads) -> SessionData:
     data = SessionData()
     for info in files:
         prev_ts: Optional[datetime] = None
@@ -643,7 +670,8 @@ def read_session(session_id: str, files: List[FileInfo], args) -> SessionData:
                     continue
                 for ev in cf.record_to_events(record, info.index, line_no, args.max_text, args.max_excerpt):
                     data.events.append((order, ev))
-        except OSError:
+        except OSError as e:
+            reads.fail(info.path, e)
             continue
     data.events.sort(key=lambda x: x[0])
     data.cwds.sort(key=lambda x: x[0])
@@ -692,11 +720,25 @@ def run(argv: Optional[List[str]] = None) -> int:
     except UsageError as e:
         print("error: %s" % e, file=sys.stderr)
         return 2
+    except OutputError as e:
+        print("error: cannot write out-dir: %s" % e, file=sys.stderr)
+        return 2
+
+
+class OutputError(Exception):
+    pass
+
+
+def check_positive(args) -> None:
+    for name in POSITIVE_ARGS:
+        if getattr(args, name) <= 0:
+            raise UsageError("--%s must be positive" % name.replace("_", "-"))
 
 
 def _run(args) -> int:
     if not (args.session or args.path or args.project or args.since or args.until):
         raise UsageError("no range given: use --session, --path, --project, --since or --until")
+    check_positive(args)
     out_dir = os.path.abspath(os.path.expanduser(args.out_dir))
     if os.path.exists(out_dir) and (not os.path.isdir(out_dir) or os.listdir(out_dir)):
         raise UsageError("out-dir is not empty: %s" % args.out_dir)
@@ -704,6 +746,20 @@ def _run(args) -> int:
     warnings: List[str] = []
     files = collect_files(args, warnings)
     root = os.path.abspath(os.path.expanduser(args.root))
+    try:
+        os.makedirs(os.path.join(out_dir, "sessions"), exist_ok=True)
+    except OSError as e:
+        raise OutputError(e.strerror or str(e))
+    try:
+        return _process(args, out_dir, rng, warnings, files, root)
+    except OSError as e:
+        if getattr(e, "filename", None) and str(e.filename).startswith(out_dir):
+            raise OutputError(e.strerror or str(e))
+        raise
+
+
+def _process(args, out_dir: str, rng: "Range", warnings: List[str], files: List[FileInfo], root: str) -> int:
+    reads = Reads(warnings)
 
     # 1. 選別（軽い走査）。--since より前に更新されたファイルは走査しない。
     scans: Dict[str, ScanInfo] = {}
@@ -716,7 +772,7 @@ def _run(args) -> int:
                     continue
             except OSError:
                 pass
-        scan_file(info, args.max_line_bytes, scans, None, warnings)
+        scan_file(info, args.max_line_bytes, scans, None, reads)
 
     def stems_of(s: ScanInfo) -> List[str]:
         return [files[i].stem for i in s.files]
@@ -726,7 +782,7 @@ def _run(args) -> int:
     # 2. 飛ばしたファイルに、選ばれたセッションの行があれば補完する。
     if skipped and selected:
         for info in skipped:
-            scan_file(info, args.max_line_bytes, scans, selected, warnings)
+            scan_file(info, args.max_line_bytes, scans, selected, reads)
 
     for sid in rng.sessions:
         if not any(sid == k or sid in stems_of(scans[k]) for k in scans):
@@ -736,17 +792,16 @@ def _run(args) -> int:
     if args.repo:
         tags = load_tags(os.path.abspath(os.path.expanduser(args.repo)), warnings)
 
-    os.makedirs(os.path.join(out_dir, "sessions"), exist_ok=True)
     ctx = {"max_excerpt": args.max_excerpt}
     index_sessions: List[Dict[str, Any]] = []
-    totals = {"files": len(files), "sessions": 0, "empty_sessions": 0, "migiude_sessions": 0,
-              "bad_json_lines": 0, "oversized_lines": 0}
+    totals = {"files": len(files), "unreadable_files": 0, "sessions": 0, "empty_sessions": 0,
+              "migiude_sessions": 0, "bad_json_lines": 0, "oversized_lines": 0}
     used_names: set = set()
 
     # 3. 要約（セッションごとに読み、書き出したら捨てる）。
     for sid in sorted(selected, key=lambda k: (scans[k].first.timestamp() if scans[k].first else 0, k)):
         sfiles = [files[i] for i in sorted(scans[sid].files)]
-        data = read_session(sid, sfiles, args)
+        data = read_session(sid, sfiles, args, reads)
         project_cwd = data.cwds[0][1] if data.cwds else None
         if not rng.match(sid, [f.stem for f in sfiles], project_cwd, data.first, data.last):
             continue
@@ -827,6 +882,9 @@ def _run(args) -> int:
             "stats": stats,
         })
 
+    totals["unreadable_files"] = len(reads.unreadable)
+    attempted = reads.opened | reads.unreadable
+    nothing_opened = not files or (bool(attempted) and not reads.opened)
     index = {
         "schema_version": SCHEMA_VERSION,
         "generated_at": datetime.now().astimezone().isoformat(),
@@ -844,6 +902,9 @@ def _run(args) -> int:
         json.dump(index, f, indent=1, ensure_ascii=False)
     for w in warnings:
         print("warning: %s" % w, file=sys.stderr)
+    if nothing_opened:
+        print("error: no input file could be opened", file=sys.stderr)
+        return 3
     if not index_sessions:
         print("no sessions selected", file=sys.stderr)
     return 0

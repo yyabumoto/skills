@@ -39,7 +39,8 @@ class Base(unittest.TestCase):
         with contextlib.redirect_stderr(stderr):
             code = preprocess.run(list(argv) + ["--out-dir", out])
         self.assertEqual(code, expect, stderr.getvalue())
-        if code != 0:
+        self.last_stderr = stderr.getvalue()
+        if code not in (0, 3):
             return None, {}
         with open(os.path.join(out, "index.json"), encoding="utf-8") as f:
             index = json.load(f)
@@ -371,6 +372,42 @@ class ExitCodeTest(Base):
             self.assertEqual(preprocess.run(["--path", fx("basic.jsonl"), "--out-dir", out]), 2)
             self.assertEqual(preprocess.run(["--since", "2026-01-01", "--root", os.path.join(self.tmp, "none"),
                                              "--out-dir", os.path.join(self.tmp, "o")]), 2)
+
+    def test_out_dir_cannot_be_created(self):
+        parent = self.write("afile", "x")
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = preprocess.run(["--path", fx("basic.jsonl"), "--out-dir", os.path.join(parent, "out")])
+        self.assertEqual(code, 2)
+        self.assertIn("error: cannot write out-dir", stderr.getvalue())
+        self.assertNotIn("Traceback", stderr.getvalue())
+
+    def test_non_positive_value(self):
+        self.run_pp("--path", fx("basic.jsonl"), "--max-line-bytes", "0", expect=2)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root can read any file")
+    def test_no_file_opened(self):
+        locked = shutil.copy(fx("basic.jsonl"), os.path.join(self.tmp, "locked.jsonl"))
+        os.chmod(locked, 0)
+        self.addCleanup(os.chmod, locked, 0o644)
+        index, _ = self.run_pp("--path", locked, expect=3)
+        self.assertEqual(index["totals"]["unreadable_files"], 1)
+        self.assertTrue(any(w.startswith("cannot open") for w in index["warnings"]))
+        index, sessions = self.run_pp("--path", locked, "--path", fx("basic.jsonl"))
+        self.assertEqual(index["totals"]["unreadable_files"], 1)
+        self.assertEqual(set(sessions), {"s-basic"})
+
+    def test_no_candidates(self):
+        index, _ = self.run_pp("--path", os.path.join(self.tmp, "missing.jsonl"), expect=3)
+        self.assertIn("path not found", index["warnings"][0])
+
+    def test_all_skipped_by_mtime(self):
+        old = shutil.copy(fx("basic.jsonl"), os.path.join(self.tmp, "old.jsonl"))
+        t = datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp()
+        os.utime(old, (t, t))
+        index, sessions = self.run_pp("--path", old, "--since", "2026-11-01")
+        self.assertEqual(sessions, {})
+        self.assertEqual(index["totals"]["unreadable_files"], 0)
 
     def test_missing_session(self):
         index, sessions = self.run_pp("--path", fx("basic.jsonl"), "--session", "no-such")
