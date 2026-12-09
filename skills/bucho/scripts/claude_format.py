@@ -21,6 +21,7 @@ REJECTION_BODY_PREFIXES = ("The user doesn't want to proceed with this tool use"
 REJECTION_TOOL_USE_RESULTS = ("User rejected tool use",)
 # 拒否の本文で、ユーザーが添えた理由の直前に来る文字列。実データでは未確認。
 REJECTION_FEEDBACK_MARKERS = ("the user said:",)
+SYSTEM_TAG_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
 EVENT_LINE_TYPES = ("user", "assistant", "system")
 CUSTOM_TITLE_TYPE = "custom-title"
 CUSTOM_TITLE_KEY = "customTitle"
@@ -89,6 +90,11 @@ def parse_timestamp(value: Any) -> Optional[datetime]:
     if dt.tzinfo is None:
         dt = dt.astimezone()
     return dt
+
+
+def strip_system_tags(text: str) -> str:
+    """システムの注記（ユーザーの発言でもツールの出力でもない）を取り除く。"""
+    return SYSTEM_TAG_RE.sub("", text)
 
 
 def truncate(text: Optional[str], limit: int) -> Tuple[Optional[str], bool]:
@@ -425,6 +431,10 @@ def record_to_events(record: Dict[str, Any], file_index: int, line_no: int,
     text, others, has_tool_result = _content_text(content)
     if has_tool_result or text is None:
         return events
+    if record.get("isMeta") is not True:
+        text = strip_system_tags(text)
+        if not text.strip():
+            return events
     stripped = text.lstrip()
     if record.get("isMeta") is True:
         if stripped.startswith(SKILL_BASE_DIR_PREFIX):
@@ -448,6 +458,6 @@ def record_to_events(record: Dict[str, Any], file_index: int, line_no: int,
         if data:
             events.append(make("command", data))
         return events
-    short, truncated = truncate(text, max_text)
+    short, truncated = truncate(text.strip(), max_text)
     events.append(make("user_prompt", {"text": short, "truncated": truncated, "attachments": others}))
     return events

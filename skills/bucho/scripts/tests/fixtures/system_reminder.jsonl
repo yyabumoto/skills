@@ -1,0 +1,4 @@
+{"type":"user","uuid":"sr-01","sessionId":"s-reminder","timestamp":"2026-11-21T09:00:00.000Z","cwd":"/work/app","message":{"role":"user","content":"<system-reminder>\nThe date has changed.\n</system-reminder>"}}
+{"type":"user","uuid":"sr-02","sessionId":"s-reminder","timestamp":"2026-11-21T09:00:01.000Z","cwd":"/work/app","message":{"role":"user","content":[{"type":"text","text":"<system-reminder>注記だけの行</system-reminder>\n"}]}}
+{"type":"user","uuid":"sr-03","sessionId":"s-reminder","timestamp":"2026-11-21T09:00:02.000Z","cwd":"/work/app","message":{"role":"user","content":"<system-reminder>前の注記</system-reminder>\n設定画面を直して\n<system-reminder>後ろの注記</system-reminder>"}}
+{"type":"assistant","uuid":"sr-04","sessionId":"s-reminder","timestamp":"2026-11-21T09:00:05.000Z","cwd":"/work/app","message":{"id":"msg_sr1","role":"assistant","content":[{"type":"text","text":"直す。"}]}}

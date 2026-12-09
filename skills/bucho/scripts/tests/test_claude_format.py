@@ -58,6 +58,12 @@ class UserPromptTest(unittest.TestCase):
         self.assertEqual(kinds(user("summary", isCompactSummary=True)), [])
         self.assertEqual(kinds(user("<local-command-stdout>ok</local-command-stdout>")), [])
         self.assertEqual(kinds(user("<command-name>/clear</command-name>")), ["command"])
+        self.assertEqual(kinds(user("<system-reminder>\n注記\n</system-reminder>")), [])
+        self.assertEqual(kinds(user([{"type": "text", "text": "<system-reminder>注記</system-reminder>\n"}])), [])
+
+    def test_system_reminder_removed(self):
+        ev = events(user("<system-reminder>前</system-reminder>\n直して\n<system-reminder>後</system-reminder>"))
+        self.assertEqual(ev[0].data["text"], "直して")
 
 
 class InterruptTest(unittest.TestCase):

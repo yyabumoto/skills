@@ -253,6 +253,21 @@ class RobustnessTest(Base):
         self.assertEqual(s["stats"]["tool_calls"], 0)
 
 
+class EmptyAndReminderTest(Base):
+    def test_reminder_only_lines(self):
+        _, sessions = self.one("system_reminder.jsonl")
+        s = sessions["s-reminder"]
+        self.assertEqual([t["text"] for t in s["turns"]], ["設定画面を直して"])
+
+    def test_empty_session(self):
+        index, sessions = self.one("local_session.jsonl")
+        self.assertEqual(set(sessions), {"s-real"})
+        self.assertEqual(index["totals"]["empty_sessions"], 1)
+        self.assertEqual(index["totals"]["sessions"], 1)
+        index, _ = self.one("local_session.jsonl", "--session", "local_0001")
+        self.assertIn("session has no conversation: local_0001", index["warnings"])
+
+
 class SessionGroupingTest(Base):
     def test_multi_session_file(self):
         _, sessions = self.one("multi_session.jsonl")

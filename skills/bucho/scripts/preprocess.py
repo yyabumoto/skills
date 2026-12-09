@@ -15,7 +15,7 @@
 出力（--out-dir の下）:
     index.json
         schema_version, generated_at, args, warnings,
-        totals {files, sessions, migiude_sessions, bad_json_lines, oversized_lines},
+        totals {files, sessions, empty_sessions, migiude_sessions, bad_json_lines, oversized_lines},
         sessions[] {session_id, detail, detail_bytes, project_cwd, started_at, ended_at,
                     migiude_loaded, migiude_version, signal_counts, stats}
     sessions/<sessionId>.json
@@ -64,6 +64,8 @@ SCHEMA_VERSION = 1
 MAX_LINE_NUMBERS = 20
 MAX_ERROR_EXCERPTS = 3
 MIGIUDE = "migiude"
+# 会話のエントリになるイベント。これが 1 つも無いセッションは出力しない。
+CONVERSATION_KINDS = ("user_prompt", "command", "interrupt", "tool_use", "tool_result", "assistant_message")
 TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 
 RE_GIT_REVERT = re.compile(r"\bgit\s+revert\b")
@@ -737,7 +739,8 @@ def _run(args) -> int:
     os.makedirs(os.path.join(out_dir, "sessions"), exist_ok=True)
     ctx = {"max_excerpt": args.max_excerpt}
     index_sessions: List[Dict[str, Any]] = []
-    totals = {"files": len(files), "sessions": 0, "migiude_sessions": 0, "bad_json_lines": 0, "oversized_lines": 0}
+    totals = {"files": len(files), "sessions": 0, "empty_sessions": 0, "migiude_sessions": 0,
+              "bad_json_lines": 0, "oversized_lines": 0}
     used_names: set = set()
 
     # 3. 要約（セッションごとに読み、書き出したら捨てる）。
@@ -746,6 +749,11 @@ def _run(args) -> int:
         data = read_session(sid, sfiles, args)
         project_cwd = data.cwds[0][1] if data.cwds else None
         if not rng.match(sid, [f.stem for f in sfiles], project_cwd, data.first, data.last):
+            continue
+        if not any(e.kind in CONVERSATION_KINDS for _, e in data.events):
+            totals["empty_sessions"] += 1
+            if sid in rng.sessions or any(f.stem in rng.sessions for f in sfiles):
+                warnings.append("session has no conversation: %s" % sid)
             continue
         summary = summarize(sid, [e for _, e in data.events], ctx)
         loaded = bool(summary["loads"])
