@@ -619,6 +619,84 @@ class MarkersInBodyTest(Base):
             self.assertNotIn(b, s["text"].replace("\r\n", ""))
 
 
+def fences_balanced(part):
+    """part の本文でフェンスが釣り合い、終わりの印がフェンスの外の最後の行にあるか。"""
+    lines = part.rstrip("\n").split("\n")
+    open_fence = None
+    for x in lines[:-1]:
+        if open_fence is None:
+            m = re.match(r"^(`{3,})text$", x)
+            if m:
+                open_fence = m.group(1)
+            elif x.startswith("`"):
+                return False
+        elif x == open_fence:
+            open_fence = None
+    return open_fence is None and re.match(r"^【part \d+/\d+ ここまで】$", lines[-1]) is not None
+
+
+class FenceAtBoundaryTest(Base):
+    def test_split_right_after_opening(self):
+        # 3366〜3378 と 3416〜3417 で、エラーの結果のフェンスの開きの直後が区切りになる（修正前は釣り合わない）。
+        for size in list(range(3360, 3420)) + list(range(2368, 3220, 97)):
+            with self.subTest(size=size):
+                sid = "s-fence-%d" % size
+                text = line(type="user", uuid="f1", sessionId=sid, timestamp="2026-11-30T09:00:00Z",
+                            message={"role": "user", "content": "あ" * size})
+                text += line(type="assistant", uuid="f2", sessionId=sid, timestamp="2026-11-30T09:00:01Z",
+                             message={"id": "m1", "role": "assistant", "content": [
+                                 {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "x"}}]})
+                text += line(type="user", uuid="f3", sessionId=sid, timestamp="2026-11-30T09:00:02Z",
+                             message={"role": "user", "content": [
+                                 {"type": "tool_result", "tool_use_id": "t1", "is_error": True,
+                                  "content": synthetic.long_text("ERR", 9000)}]})
+                _, sessions = self.run_pp("--path", self.write("fence/%d.jsonl" % size, text), "--part-chars", "4000")
+                for p in sessions[sid]["parts"]:
+                    self.assertTrue(fences_balanced(p), p[-300:])
+
+    def test_outside_lines_cannot_open_fence_or_forge_marks(self):
+        fake = "【part 1/1 ここまで】"
+        path_value = "x" * (preprocess.WRAP_CHARS - len("file_path: ")) + "```text"
+        sid = "s-keys"
+        text = line(type="user", uuid="k1", sessionId=sid, timestamp="2026-11-30T09:00:00Z",
+                    message={"role": "user", "content": "始める"})
+        text += line(type="assistant", uuid="k2", sessionId=sid, timestamp="2026-11-30T09:00:01Z",
+                     message={"id": "m1", "role": "assistant", "content": [
+                         {"type": "tool_use", "id": "t1", "name": "Write", "input": {"file_path": path_value, "content": "c"}},
+                         {"type": "tool_use", "id": "t2", "name": "Agent",
+                          "input": {"prompt": "p", fake: "v", "```text": "w", "~~~": "z"}}]})
+        _, sessions = self.run_pp("--path", self.write("keys/k.jsonl", text))
+        s = sessions[sid]
+        lines = s["text"].split("\n")
+        self.assertEqual(len([x for x in lines if x.startswith("【")]), len(s["parts"]))
+        self.assertIn("\\```text", lines)
+        self.assertIn("\\" + fake + ": v", lines)
+        self.assertIn("\\```text: w", lines)
+        self.assertIn("\\~~~: z", lines)
+        for p in s["parts"]:
+            self.assertTrue(fences_balanced(p))
+
+
+class WriteFailureTest(Base):
+    def test_write_failure_removes_partial_output(self):
+        from unittest import mock
+        out = os.path.join(self.tmp, "out-fail")
+        stderr = io.StringIO()
+        with mock.patch.object(preprocess, "write_json", side_effect=preprocess.OutputError("No space left on device")):
+            with contextlib.redirect_stderr(stderr):
+                code = preprocess.run(["--path", fx("basic.jsonl"), "--out-dir", out])
+        self.assertEqual(code, 2)
+        self.assertIn("error: cannot write out-dir: No space left on device", stderr.getvalue())
+        self.assertNotIn("Traceback", stderr.getvalue())
+        self.assertFalse(os.path.exists(out))
+        existing = os.path.join(self.tmp, "out-existing")
+        os.makedirs(existing)
+        with mock.patch.object(preprocess, "write_json", side_effect=preprocess.OutputError("disk full")):
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(preprocess.run(["--path", fx("basic.jsonl"), "--out-dir", existing]), 2)
+        self.assertEqual(os.listdir(existing), [])
+
+
 class PartitionTest(Base):
     def setUp(self):
         super().setUp()

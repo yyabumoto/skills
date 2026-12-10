@@ -40,8 +40,8 @@ part の書式:
     中身のバッククォートより長いフェンスで囲む。1,000 文字を超える行は折り返し、末尾に「 ↩」を付ける。
     シグナルの印「【シグナル S<n> <種類>】<説明>」は、きっかけのエントリの直後に置く。
     最後の行は「【part <n>/<総数> ここまで】」。
-    本文から印や見出しを作れないよう、フェンスの中の本文の行が「【」「\\」「#（見出しの形）」で
-    始まるときは先頭に「\\」を付け、フェンスの外に書く本文由来の値（file_path、タイトルなど）は
+    本文から印や見出しを作れないよう、フェンスの中の本文の行やツールの入力のキー名が「【」「\\」「#（見出しの形）」
+    「`」「~」で始まるときは先頭に「\\」を付け、フェンスの外に書く本文由来の値（file_path、タイトルなど）は
     改行を「\\n」にエスケープする（折り返した続きの行にも同じ前置きを付ける）。改行は
     str.splitlines() と同じ文字（\\r、\\x85、\\u2028 なども）で判定する。印として扱うのはフェンスの外の行だけ。
 
@@ -65,6 +65,7 @@ import itertools
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from datetime import datetime, timedelta
@@ -878,11 +879,11 @@ def clip(text: str, limit: int = HEADER_VALUE_CHARS) -> str:
 
 
 def escape_body_line(line: str) -> str:
-    """フェンスの中の本文の行が、前処理の印（【…】）や見出し（#）と同じ形にならないよう前置きを付ける。
+    """本文の行が、前処理の印（【…】）、見出し（#）、フェンス（` や ~）と同じ形にならないよう前置きを付ける。
 
     前置きは「\\」。もともと「\\」で始まる行にも付けるので、先頭の「\\」を 1 つ外せば元に戻る。
     """
-    if line.startswith(("【", "\\")) or BODY_HEADING_RE.match(line):
+    if line.startswith(("【", "\\", "`", "~")) or BODY_HEADING_RE.match(line):
         return "\\" + line
     return line
 
@@ -982,13 +983,15 @@ def render_entry(entry: Entry, calls: Dict[str, Entry]) -> List[Line]:
     for label, value, fenced in body_parts(entry):
         if fenced:
             if label is not None:
-                lines.extend(Line(x, n, t) for x in wrap_outside("%s:" % one_line(label)))
+                lines.extend(Line(x, n, t) for x in wrap_outside("%s:" % escape_body_line(one_line(label))))
             f = fence_for(value)
             lines.append(Line(f + "text", n, t))
             lines.extend(Line(escape_body_line(x), n, t, fence=f) for x in wrap(value))
             lines.append(Line(f, n, t))
         else:
-            text = one_line(value) if label is None else "%s: %s" % (one_line(label), one_line(value))
+            # ラベルは Agent の input のキーなど本文由来のことがあるので、行頭に来ても印の形にしない。
+            text = one_line(value) if label is None else "%s: %s" % (escape_body_line(one_line(label)),
+                                                                     one_line(value))
             lines.extend(Line(x, n, t) for x in wrap_outside(text))
     lines.append(Line("", n, t))
     for mark in entry.marks:
@@ -1071,13 +1074,21 @@ class Partitioner:
             if self.cur and (self.chars + need > self.budget_chars or
                              len(self.cur) + 1 + len(closing) + margin_lines > self.budget_lines):
                 prev = self.cur[-1]
+                # 直前の行がこの行のフェンスの開きなら、開きだけを残して閉じることになるので、次の part に回す。
+                opening = line.fence is not None and prev.fence is None and prev.text == line.fence + "text"
+                if opening:
+                    self.cur.pop()
+                    self.chars -= len(prev.text) + 1
+                    closing = []
                 self.add(closing)
                 self.close()
                 if line.entry is not None and line.heading_of is None:
                     self.add([Line("（E%d の続き）" % line.entry, line.entry, line.turn),
                               Line(headings[line.entry], line.entry, line.turn, heading_of=line.entry)])
-                    if prev.fence and line.fence == prev.fence:
-                        self.add([Line(prev.fence + "text", line.entry, line.turn)])
+                    if opening or (prev.fence and line.fence == prev.fence):
+                        self.add([Line(line.fence + "text", line.entry, line.turn)])
+                elif opening:
+                    self.add([prev])
             self.add([line])
 
 
@@ -1253,26 +1264,46 @@ def _run(args) -> int:
     warnings: List[str] = []
     files = collect_files(args, warnings)
     root = os.path.abspath(os.path.expanduser(args.root))
+    created = not os.path.exists(out_dir)
     try:
         os.makedirs(os.path.join(out_dir, "sessions"), exist_ok=True)
-    except OSError as e:
-        raise OutputError(e.strerror or str(e))
-    try:
         return _process(args, out_dir, rng, warnings, files, root)
+    except OutputError:
+        remove_output(out_dir, created)
+        raise
     except OSError as e:
         if getattr(e, "filename", None) and str(e.filename).startswith(out_dir):
+            remove_output(out_dir, created)
             raise OutputError(e.strerror or str(e))
         raise
 
 
+def remove_output(out_dir: str, created: bool) -> None:
+    """書きかけの出力を残さない。出力先を作ったのがこの実行なら出力先ごと消す。"""
+    if created:
+        shutil.rmtree(out_dir, ignore_errors=True)
+        return
+    for name in os.listdir(out_dir) if os.path.isdir(out_dir) else []:
+        path = os.path.join(out_dir, name)
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+
 def write_text(path: str, text: str) -> None:
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+    except OSError as e:
+        raise OutputError(e.strerror or str(e))
 
 
 def write_json(path: str, value: Any) -> None:
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(value, f, indent=1, ensure_ascii=False)
+    write_text(path, json.dumps(value, indent=1, ensure_ascii=False))
 
 
 def _process(args, out_dir: str, rng: Range, warnings: List[str], files: List[FileInfo], root: str) -> int:
@@ -1353,7 +1384,10 @@ def _process(args, out_dir: str, rng: Range, warnings: List[str], files: List[Fi
             name += "_"
         used_names.add(name)
         sdir = os.path.join(out_dir, "sessions", name)
-        os.makedirs(sdir, exist_ok=True)
+        try:
+            os.makedirs(sdir, exist_ok=True)
+        except OSError as e:
+            raise OutputError(e.strerror or str(e))
         width = max(3, len(str(len(rendered))))
         parts_meta = []
         part_paths = []
