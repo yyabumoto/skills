@@ -13,7 +13,7 @@ bucho は、セッション履歴、個人の設定、skills リポジトリを�
 | 2. 前処理 | skills リポジトリ | `git fetch origin --tags`（ネットワーク、認証） | 終了コードが 0 以外。止めて原因を伝える。進めると `origin/main` が古いまま 5 の確認を通り、7 で古い版を基準に個人設定を消しうる。版の特定は手元の tag で行うので、欠けるのは取得できなかった新しい tag だけ（その期間のセッションは近い古い tag に寄る） |
 | 2. 前処理 | skills リポジトリ | `git diff --quiet origin/main -- skills/migiude` と `git status --porcelain --untracked-files=all -- skills/migiude` | `git diff` が 1 か `git status` に出力があれば、ローカルの `skills/migiude` が古いか書き換え中なので、最新化を頼んで止める。`git diff` が 128 などなら比べられていない（`origin/main` が無い、リポジトリのルートで起動していない）ので、原因を伝えて止める |
 | 3. 分析 | ローカルの `skills/migiude/` | サブエージェントからの読み取り | 最新の migiude を読めず、ルールとの照合ができない |
-| 4. 集約 | skills リポジトリ | `git show <tag>:skills/migiude/<file>`、`git log -S` | セッションの時点の版を確かめられない。強化の根拠は追加の根拠に移る |
+| 4. 集約 | skills リポジトリ | `git ls-tree --name-only -r <tag> -- skills/migiude`、`git show <tag>:skills/migiude/<file>`、`git log -S`、`git merge-base --is-ancestor <commit> <tag>` | 当時の版を確かめられない（「確かめられなかった」に当たる）。根拠は外さず、「当時の版で確かめられず」の印を付けて strengthen に残す（[audit.md](audit.md) の「集約の手順」5） |
 | 5. レポート | `mktemp -d` の一時フォルダ（記録の場所が無いとき） | 作成と書き込み（監督だけが使う） | レポートを書けない |
 | 8. 後始末 | 作業フォルダ | 削除 | 作業フォルダが残る。消せなかったパスと、ユーザーが手元で消すコマンドを伝える |
 | 6. 採否と PR | skills リポジトリ | worktree の作成、push、PR の作成 | PR を作れない |
