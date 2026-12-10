@@ -26,13 +26,24 @@ migiude を良くするための監査。過去のセッションで migiude が
 
 ## 2. 前処理
 
-1. 最新の origin/main と tag を取得する（版の特定と照合、PR の派生元に使う）。
+1. 最新の origin/main と tag を取得し、作業ツリーの `skills/migiude` が最新の migiude（`origin/main`）と同じ中身かを確かめる。前処理（3）より前に確かめるので、ここで止めても前処理が無駄にならない。tag は版の特定と照合に、origin/main は PR の派生元にも使う。
 
    ```bash
    git fetch origin --tags; echo "exit=$?"
    ```
 
-   0 以外なら、原因（ネットワーク、認証など）を伝えて止める。取得できないまま進むと、5 の確認が古い `origin/main` と比べて通り、7 で古い版を基準に個人設定を消しうる。
+   0 以外なら、原因（ネットワーク、認証など）を伝えて止める。取得できないまま進むと、次の比較が古い `origin/main` と比べて通り、7 で古い版を基準に個人設定を消しうる。
+
+   ```bash
+   git diff --quiet origin/main -- skills/migiude; echo "exit=$?"
+   git status --porcelain --untracked-files=all -- skills/migiude; echo "exit=$?"
+   ```
+
+   - `git diff` が 0 で、`git status` の出力が空（未追跡のファイルも無い）なら、ローカルの `skills/migiude/`（リポジトリのルートからの相対パス。チェックアウトしているブランチは問わない）を最新の migiude として、3 のブリーフと 4 の集約、7 の照合で参照する。
+   - `git diff` が 1 か、`git status` に出力があるなら、ローカルが古いか手元で書き換え中（未追跡のファイルを含む）なので、止めて最新化（`origin/main` に追いつかせるか、書き換え中の変更を片付ける）をユーザーに頼む。
+   - `git diff` がそれ以外（128 など）なら、`origin/main` が無い、リポジトリのルートで起動していないなど、比べられていない。stderr を添えて原因を伝え、止める。
+
+   古い版や書き換え中の版で進むと、3 の分析も 7 の照合も誤る。
 2. 作業フォルダを、リポジトリのルートの `.bucho/<YYYYMMDD-HHMMSS>/` に作る。`.bucho/.gitignore` が無ければ `*` の 1 行で作る（中身を git が追跡しないようにし、リポジトリのファイルには手を入れない）。前処理の出力（会話の記録）とサブエージェントのメモを、分析の間だけここに置く。レポートはここに置かない（5）。
 
    ```bash
@@ -51,19 +62,7 @@ migiude を良くするための監査。過去のセッションで migiude が
    - 2: 範囲の引数か出力先の誤り。stderr の内容を直して実行し直す。
    - 3: 対象のファイルを 1 つも開けなかった。[references/troubleshooting.md](references/troubleshooting.md) に従い、読めない場所と進め方をユーザーに伝えて止める。
    - それ以外（1 など）: スクリプトの不具合。stderr を添えて伝え、止める。
-5. 作業ツリーの `skills/migiude` が最新の migiude（`origin/main`）と同じ中身かを確かめる。
-
-   ```bash
-   git diff --quiet origin/main -- skills/migiude; echo "exit=$?"
-   git status --porcelain --untracked-files=all -- skills/migiude; echo "exit=$?"
-   ```
-
-   - `git diff` が 0 で、`git status` の出力が空（未追跡のファイルも無い）なら、ローカルの `skills/migiude/`（リポジトリのルートからの相対パス。チェックアウトしているブランチは問わない）を最新の migiude として、3 のブリーフと 4 の集約、7 の照合で参照する。
-   - `git diff` が 1 か、`git status` に出力があるなら、ローカルが古いか手元で書き換え中（未追跡のファイルを含む）なので、止めて最新化（`origin/main` に追いつかせるか、書き換え中の変更を片付ける）をユーザーに頼む。
-   - `git diff` がそれ以外（128 など）なら、`origin/main` が無い、リポジトリのルートで起動していないなど、比べられていない。stderr を添えて原因を伝え、止める。
-
-   古い版や書き換え中の版で進むと、3 の分析も 7 の照合も誤る。
-6. migiude が読み込まれたセッションが 0 件なら、その旨と範囲を伝え、3（分析）を飛ばす。
+5. migiude が読み込まれたセッションが 0 件なら、その旨と範囲を伝え、3（分析）を飛ばす。
    - 記録に `pending` の提案があれば、4〜6（集約、レポートと一覧、採否と PR）は記録の提案だけで行う。
    - 無ければ 4〜6 も飛ばして 7（個人設定の削除）と 8（記録）に進む。レポートは「対象」「個人設定の削除」「削除候補」の節だけで書く（7 で消す前に対象を載せるため）。
 
@@ -100,7 +99,7 @@ migiude を良くするための監査。過去のセッションで migiude が
 
 監査のたびに行う（採用が 0 件でも、migiude が読み込まれたセッションが 0 件でも行う）。PR がある監査では PR の後に行う。手順は [references/cleanup.md](references/cleanup.md)。
 
-- 照合の相手は最新の migiude（2 の 5 で `origin/main` と同じ中身だと確かめたローカルの `skills/migiude/`）。6 の PR はまだマージされていないので、照合に含めない（6 の書き換えは別の worktree で行い、ローカルの `skills/migiude/` は変えない）。
+- 照合の相手は最新の migiude（2 の 1 で `origin/main` と同じ中身だと確かめたローカルの `skills/migiude/`）。6 の PR はまだマージされていないので、照合に含めない（6 の書き換えは別の worktree で行い、ローカルの `skills/migiude/` は変えない）。
 - 消すのは、効く場面が開発の依頼（migiude が発動する場面）に限られ、migiude ですでにカバーされている記述だけ。言語・文体・秘密情報・ツールの使い方のように場面を問わない記述は、migiude に同じルールがあっても消さない。
 - 消す対象をレポートの「個人設定の削除」の節に全文で載せてから消す。
 - リポジトリ内の CLAUDE.md / AGENTS.md は、削除候補としてレポートに載せるだけにする。
