@@ -1,9 +1,10 @@
 """Claude Code のセッション履歴（JSONL）の形式に依存する部分。
 
-行の振り分け、発言・中断・拒否の判定、スキルの本文の正規化、ツールの input のキーの読み方、
-応答の id、重複の判定のキー、選別のための軽い走査をここに置く。形式は公式に定められて
-いないので、形式が違っていたらこのファイルだけを直す。preprocess.py は生の JSON のキーを
-直接読まず、ここで作る Event と関数だけを使う。
+行の振り分け、発言・中断・拒否の判定、システムの注記の除去、スキルの本文の正規化、
+ツールの input のキーの読み方、ツールの結果の切り詰め、応答の id、重複の判定のキー、
+選別のための軽い走査をここに置く。形式は公式に定められていないので、形式が違っていたら
+このファイルだけを直す。preprocess.py は生の JSON のキーを直接読まず、ここで作る Event と
+関数だけを使う。
 """
 
 from __future__ import annotations
@@ -19,9 +20,34 @@ INTERRUPT_PREFIXES = ("[Request interrupted by user for tool use]", "[Request in
 INTERRUPT_TOOL_USE = "[Request interrupted by user for tool use]"
 REJECTION_BODY_PREFIXES = ("The user doesn't want to proceed with this tool use",)
 REJECTION_TOOL_USE_RESULTS = ("User rejected tool use",)
-# 拒否の本文で、ユーザーが添えた理由の直前に来る文字列。実データでは未確認。
-REJECTION_FEEDBACK_MARKERS = ("the user said:",)
 SYSTEM_TAG_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
+# ツールの結果では、ファイルの中身に出るタグを消さないよう、ユーザーの行の本文からだけ除く。
+USER_ONLY_SYSTEM_TAG_RE = re.compile(r"<(task-notification|side-sessions-event)>.*?</\1>", re.S)
+HUMAN_TURN_ORIGINS = ("human",)
+HUMAN_ORIGIN_KINDS = ("human",)
+# 発言にしなかった user 行の値のうち、形を確かめたもの。これ以外は warnings で知らせる。
+KNOWN_TURN_ORIGINS = ("human", "host_synthetic")
+KNOWN_ORIGIN_KINDS = ("human", "peer", "task-notification")
+ASK_USER_TOOL_NAMES = ("AskUserQuestion",)
+SEND_MESSAGE_TOOL_NAMES = ("SendMessage",)
+SEND_MESSAGE_TO_KEYS = ("to",)
+FULL_TOOL_NAMES = ("Agent", "Task")
+ATTACHMENT_TYPE = "attachment"
+QUEUED_COMMAND_TYPES = ("queued_command",)
+TASK_NOTIFICATION_ORIGIN_KINDS = ("task-notification",)
+PEER_ORIGIN_KINDS = ("peer",)
+TASK_NOTIFICATION_RE = re.compile(r"<task-notification>.*?</task-notification>", re.S)
+TASK_NOTIFICATION_TOOL_USE_ID_RE = re.compile(r"<tool-use-id>([^<]+)</tool-use-id>")
+TASK_NOTIFICATION_TASK_ID_RE = re.compile(r"<task-id>([^<]+)</task-id>")
+# 裏で動かした Agent の結果の定型文に出る ID。形は未確認。
+AGENT_ID_RE = re.compile(r"agentId:\s*([A-Za-z0-9_-]+)")
+SHELL_TAG_PREFIXES = ("<bash-input>", "<bash-stdout>", "<bash-stderr>")
+SHELL_INPUT_RE = re.compile(r"<bash-input>(.*?)</bash-input>", re.S)
+SHELL_OUTPUT_RES = (re.compile(r"<bash-stdout>(.*?)</bash-stdout>", re.S),
+                    re.compile(r"<bash-stderr>(.*?)</bash-stderr>", re.S))
+# 公開情報のみが根拠。
+COMPACT_BOUNDARY_SUBTYPES = ("compact_boundary",)
+HEAD_RATIO, TAIL_RATIO = 0.6, 0.3
 EVENT_LINE_TYPES = ("user", "assistant", "system")
 CUSTOM_TITLE_TYPE = "custom-title"
 CUSTOM_TITLE_KEY = "customTitle"
@@ -35,6 +61,7 @@ SKILL_BASE_DIR_PREFIX = "Base directory for this skill:"
 SKILL_ARGS_SUFFIX_RE = re.compile(r"\n\n\nARGUMENTS: .*\Z", re.S)
 EDIT_TOOL_NAMES = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 BASH_TOOL_NAMES = ("Bash",)
+AGENT_PROMPT_KEYS = ("prompt",)
 SUBAGENT_DIR = "subagents"
 SCAN_SESSION_ID_RE = re.compile(rb'"sessionId"\s*:\s*"([^"]+)"')
 SCAN_TIMESTAMP_RE = re.compile(rb'"timestamp"\s*:\s*"([^"]+)"')
@@ -92,17 +119,29 @@ def parse_timestamp(value: Any) -> Optional[datetime]:
     return dt
 
 
-def strip_system_tags(text: str) -> str:
-    """システムの注記（ユーザーの発言でもツールの出力でもない）を取り除く。"""
-    return SYSTEM_TAG_RE.sub("", text)
+def strip_system_tags(text: str, user_line: bool) -> str:
+    """システムの注記を取り除く。ユーザーの行では通知のタグも取り除く。"""
+    text = SYSTEM_TAG_RE.sub("", text)
+    if user_line:
+        text = USER_ONLY_SYSTEM_TAG_RE.sub("", text)
+    return text
 
 
-def truncate(text: Optional[str], limit: int) -> Tuple[Optional[str], bool]:
-    if text is None:
-        return None, False
-    if len(text) > limit:
-        return text[:limit], True
-    return text, False
+def head_tail(text: str, max_result: int) -> Tuple[str, bool, int]:
+    """上限を超える本文を、先頭と末尾だけ残して切り詰める。(本文, 切り詰めたか, 元の文字数) を返す。"""
+    full = len(text)
+    if full <= max_result:
+        return text, False, full
+    head = text[:int(max_result * HEAD_RATIO)]
+    cut = head.rfind("\n")
+    if cut > 0:
+        head = head[:cut]
+    tail = text[full - int(max_result * TAIL_RATIO):]
+    cut = tail.find("\n")
+    if 0 <= cut < len(tail) - 1:
+        tail = tail[cut + 1:]
+    omitted = full - len(head) - len(tail)
+    return "%s\n…（中略 %d 文字）…\n%s" % (head, omitted, tail), True, full
 
 
 def sha256_text(text: str) -> str:
@@ -137,6 +176,10 @@ def _str_or_none(value: Any) -> Optional[str]:
     return value if isinstance(value, str) else None
 
 
+def _dict(value: Any) -> Dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
 def record_meta(record: Dict[str, Any]) -> Dict[str, Any]:
     """行の属性（セッション ID、時刻、cwd、ブランチ、Claude Code の版）。"""
     return {
@@ -146,6 +189,16 @@ def record_meta(record: Dict[str, Any]) -> Dict[str, Any]:
         "git_branch": _str_or_none(record.get("gitBranch")),
         "version": _str_or_none(record.get("version")),
     }
+
+
+def is_event_line(record: Dict[str, Any]) -> bool:
+    """イベントを作る行か。それ以外の行は種類ごとの件数だけを数える。"""
+    rtype = record_type(record)
+    if rtype in EVENT_LINE_TYPES:
+        return True
+    if rtype == ATTACHMENT_TYPE:
+        return _dict(record.get("attachment")).get("type") in QUEUED_COMMAND_TYPES
+    return False
 
 
 def is_sidechain(record: Dict[str, Any]) -> bool:
@@ -196,76 +249,109 @@ def skill_name_from_input(tool_input: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def _edit_element(old: Optional[str], new: Optional[str], max_excerpt: int) -> Dict[str, Any]:
+def _edit_element(old: Optional[str], new: Optional[str]) -> Dict[str, Any]:
     return {
         "old_sha": sha256_text(old) if old is not None else None,
         "new_sha": sha256_text(new) if new is not None else None,
-        "old_excerpt": truncate(old, max_excerpt)[0],
-        "new_excerpt": truncate(new, max_excerpt)[0],
     }
 
 
-def _str_field(d: Dict[str, Any], key: str) -> Optional[str]:
-    return _str_or_none(d.get(key))
+def _value_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    try:
+        return json.dumps(value, ensure_ascii=False, sort_keys=True)
+    except (TypeError, ValueError):
+        return repr(value)
 
 
-def tool_use_fields(name: str, tool_input: Any, max_excerpt: int) -> Optional[Dict[str, Any]]:
-    """ツールの input から判定に要る値だけを取り出す。input が dict でなければ None。
+def tool_use_fields(name: str, tool_input: Any) -> Optional[Dict[str, Any]]:
+    """ツールの input から、会話の記録に書く値の並びと、判定に要る値を取り出す。
 
-    Write の content や Edit の old_string の全文は持たず、ハッシュと抜粋だけにする。
+    input_view は (ラベル, 値, フェンスで囲むか) の並び。値は切り詰めない。
+    input が dict でなければ None。
     """
     if not isinstance(tool_input, dict):
         return None
+    view: List[Tuple[str, str, bool]] = []
     fields: Dict[str, Any] = {
-        "input_excerpt": None,
-        "command_head": None,
-        "command_key": None,
-        "file_path": None,
-        "edits": None,
-        "skill_name": None,
-        "skill_args": None,
+        "input_view": view, "command_head": None, "command_key": None, "file_path": None,
+        "edits": None, "skill_name": None, "skill_args": None, "send_to": None,
     }
+
+    def s(key: str) -> Optional[str]:
+        return _str_or_none(tool_input.get(key))
+
     if name in BASH_TOOL_NAMES:
-        command = _str_field(tool_input, "command") or ""
-        collapsed = _WS_RE.sub(" ", command).strip()
+        command = s("command") or ""
+        view.append(("command", command, True))
+        if s("description"):
+            view.append(("description", s("description"), False))
         fields["command_head"] = command[:BASH_COMMAND_HEAD]
-        fields["command_key"] = sha256_text(collapsed)[:KEY_LENGTH]
-        fields["input_excerpt"] = truncate(collapsed, max_excerpt)[0]
+        fields["command_key"] = sha256_text(_WS_RE.sub(" ", command).strip())[:KEY_LENGTH]
         return fields
     if name in EDIT_TOOL_NAMES:
         if name == "NotebookEdit":
-            path = _str_field(tool_input, "notebook_path") or _str_field(tool_input, "file_path")
-            edits = [_edit_element(None, _str_field(tool_input, "new_source"), max_excerpt)]
+            path = s("notebook_path") or s("file_path")
+            view.append(("notebook_path", path or "", False))
+            view.append(("new_source", s("new_source") or "", True))
+            edits = [_edit_element(None, s("new_source"))]
         elif name == "Write":
-            path = _str_field(tool_input, "file_path")
-            edits = [_edit_element(None, _str_field(tool_input, "content"), max_excerpt)]
+            path = s("file_path")
+            view.append(("file_path", path or "", False))
+            view.append(("content", s("content") or "", True))
+            edits = [_edit_element(None, s("content"))]
         elif name == "MultiEdit":
-            path = _str_field(tool_input, "file_path")
+            path = s("file_path")
+            view.append(("file_path", path or "", False))
             edits = []
             raw = tool_input.get("edits")
             if isinstance(raw, list):
-                for item in raw:
+                for i, item in enumerate(raw):
                     if isinstance(item, dict):
-                        edits.append(_edit_element(_str_field(item, "old_string"), _str_field(item, "new_string"), max_excerpt))
+                        old, new = _str_or_none(item.get("old_string")), _str_or_none(item.get("new_string"))
+                        view.append(("edits[%d].old_string" % i, old or "", True))
+                        view.append(("edits[%d].new_string" % i, new or "", True))
+                        edits.append(_edit_element(old, new))
         else:
-            path = _str_field(tool_input, "file_path")
-            edits = [_edit_element(_str_field(tool_input, "old_string"), _str_field(tool_input, "new_string"), max_excerpt)]
+            path = s("file_path")
+            view.append(("file_path", path or "", False))
+            view.append(("old_string", s("old_string") or "", True))
+            view.append(("new_string", s("new_string") or "", True))
+            if tool_input.get("replace_all") is True:
+                view.append(("replace_all", "true", False))
+            edits = [_edit_element(s("old_string"), s("new_string"))]
         fields["file_path"] = path
         fields["edits"] = edits
-        fields["input_excerpt"] = truncate(path, max_excerpt)[0]
         return fields
     try:
         dumped = json.dumps(tool_input, sort_keys=True, ensure_ascii=False)
     except (TypeError, ValueError):
         dumped = repr(tool_input)
-    fields["input_excerpt"] = truncate(dumped, max_excerpt)[0]
     fields["command_key"] = sha256_text(dumped)[:KEY_LENGTH]
+    if name in FULL_TOOL_NAMES:
+        for key in AGENT_PROMPT_KEYS:
+            if key in tool_input:
+                view.append((key, _value_text(tool_input[key]), True))
+        for key in sorted(tool_input):
+            if key not in AGENT_PROMPT_KEYS:
+                view.append((key, _value_text(tool_input[key]), False))
+    else:
+        try:
+            pretty = json.dumps(tool_input, indent=1, sort_keys=True, ensure_ascii=False)
+        except (TypeError, ValueError):
+            pretty = dumped
+        view.append(("input", pretty, True))
     if name in SKILL_TOOL_NAMES:
         fields["skill_name"] = skill_name_from_input(tool_input)
         for key in SKILL_ARGS_KEYS:
-            value = tool_input.get(key)
-            if isinstance(value, str):
-                fields["skill_args"] = truncate(value, max_excerpt)[0]
+            if isinstance(tool_input.get(key), str):
+                fields["skill_args"] = tool_input[key]
+                break
+    if name in SEND_MESSAGE_TOOL_NAMES:
+        for key in SEND_MESSAGE_TO_KEYS:
+            if isinstance(tool_input.get(key), str):
+                fields["send_to"] = tool_input[key]
                 break
     return fields
 
@@ -286,7 +372,7 @@ def config_category(path: Optional[str]) -> Optional[str]:
     return None
 
 
-def _content_text(content: Any) -> Tuple[Optional[str], List[str], bool]:
+def _blocks(content: Any) -> Tuple[Optional[str], List[str], bool]:
     """content から text ブロックを連結した本文、text 以外のブロックの種類、tool_result を含むかを返す。"""
     if isinstance(content, str):
         return content, [], False
@@ -306,30 +392,7 @@ def _content_text(content: Any) -> Tuple[Optional[str], List[str], bool]:
             has_tool_result = True
         elif isinstance(btype, str):
             others.append(btype)
-    if not texts:
-        return None, others, has_tool_result
-    return "\n".join(texts), others, has_tool_result
-
-
-def _tool_result_text(content: Any) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts = []
-        for block in content:
-            if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str):
-                parts.append(block["text"])
-        return "\n".join(parts)
-    return ""
-
-
-def _split_feedback(text: str) -> Tuple[str, Optional[str]]:
-    for marker in REJECTION_FEEDBACK_MARKERS:
-        idx = text.find(marker)
-        if idx >= 0:
-            feedback = text[idx + len(marker):].strip()
-            return text[:idx + len(marker)], feedback or None
-    return text, None
+    return ("\n".join(texts) if texts else None), others, has_tool_result
 
 
 def is_rejection(body: str, tool_use_result: Any) -> bool:
@@ -343,29 +406,53 @@ def is_rejection(body: str, tool_use_result: Any) -> bool:
 
 
 def _message(record: Dict[str, Any]) -> Dict[str, Any]:
-    msg = record.get("message")
-    return msg if isinstance(msg, dict) else {}
+    return _dict(record.get("message"))
 
 
 def message_id(record: Dict[str, Any]) -> Optional[str]:
     return _str_or_none(_message(record).get("id"))
 
 
-def _command_event_data(text: str, max_excerpt: int) -> Optional[Dict[str, Any]]:
+def _command_event_data(text: str) -> Optional[Dict[str, Any]]:
     m = COMMAND_NAME_RE.search(text)
     if not m:
         return None
     args_m = COMMAND_ARGS_RE.search(text)
-    args = args_m.group(1).strip() if args_m else ""
-    return {"name": m.group(1).strip(), "args": truncate(args, max_excerpt)[0]}
+    return {"name": m.group(1).strip(), "args": args_m.group(1).strip() if args_m else ""}
+
+
+def _notifications(text: str) -> List[Dict[str, Any]]:
+    out = []
+    for m in TASK_NOTIFICATION_RE.finditer(text):
+        body = m.group(0)
+        tid = TASK_NOTIFICATION_TOOL_USE_ID_RE.search(body)
+        task = TASK_NOTIFICATION_TASK_ID_RE.search(body)
+        out.append({"tool_use_id": tid.group(1).strip() if tid else None,
+                    "task_id": task.group(1).strip() if task else None, "text": body})
+    return out
+
+
+def _non_human_origin(record: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+    """人が打った行でないと分かるなら (キー, 値) を返す。キーが無い行は None（本文で判定する）。"""
+    turn_origin = record.get("turnOrigin")
+    if isinstance(turn_origin, str) and turn_origin not in HUMAN_TURN_ORIGINS:
+        return "turnOrigin", turn_origin
+    kind = _dict(record.get("origin")).get("kind")
+    if isinstance(kind, str) and kind not in HUMAN_ORIGIN_KINDS:
+        return "origin.kind", kind
+    return None
 
 
 def record_to_events(record: Dict[str, Any], file_index: int, line_no: int,
-                     max_text: int, max_excerpt: int) -> List[Event]:
-    """1 行をイベントの列にする。user・assistant・system 以外の行からはイベントを作らない。"""
-    rtype = record_type(record)
-    if rtype not in EVENT_LINE_TYPES:
+                     max_result: int, tool_names: Dict[str, str]) -> List[Event]:
+    """1 行をイベントの列にする。
+
+    tool_names は、そのセッションで見たツール呼び出しの id → 名前。tool_use を作るたびに
+    書き足し、結果を全文で残すツールかを引くのに使う。
+    """
+    if not is_event_line(record):
         return []
+    rtype = record_type(record)
     meta = record_meta(record)
 
     def make(kind: str, data: Dict[str, Any]) -> Event:
@@ -375,12 +462,31 @@ def record_to_events(record: Dict[str, Any], file_index: int, line_no: int,
     events: List[Event] = []
     msg = _message(record)
 
+    if rtype == ATTACHMENT_TYPE:
+        att = _dict(record.get("attachment"))
+        kind = _dict(att.get("origin")).get("kind")
+        prompt = att.get("prompt")
+        text = prompt if isinstance(prompt, str) else (_blocks(prompt)[0] or "")
+        if kind in HUMAN_ORIGIN_KINDS:
+            body = strip_system_tags(text, user_line=True).strip()
+            if body:
+                events.append(make("user_prompt", {"text": body, "attachments": [], "queued": True}))
+        elif kind in TASK_NOTIFICATION_ORIGIN_KINDS:
+            found = _notifications(text)
+            if not found and text.strip():
+                found = [{"tool_use_id": None, "task_id": None, "text": text.strip()}]
+            for n in found:
+                events.append(make("task_notification", n))
+        return events
+
     if rtype == "system":
+        if record.get("subtype") in COMPACT_BOUNDARY_SUBTYPES:
+            return [make("compact", {})]
         content = record.get("content")
         if not isinstance(content, str):
-            content = _content_text(msg.get("content"))[0]
+            content = _blocks(msg.get("content"))[0]
         if isinstance(content, str) and content.lstrip().startswith(COMMAND_TAG_PREFIXES):
-            data = _command_event_data(content, max_excerpt)
+            data = _command_event_data(content)
             if data:
                 events.append(make("command", data))
         return events
@@ -388,55 +494,61 @@ def record_to_events(record: Dict[str, Any], file_index: int, line_no: int,
     if rtype == "assistant":
         events.append(make("assistant_message", {"message_id": message_id(record)}))
         content = msg.get("content")
-        if isinstance(content, list):
-            for block in content:
-                if not isinstance(block, dict) or block.get("type") != "tool_use":
-                    continue
-                name = block.get("name")
-                if not isinstance(name, str):
-                    continue
-                fields = tool_use_fields(name, block.get("input"), max_excerpt)
+        if isinstance(content, str) and content.strip():
+            events.append(make("assistant_text", {"message_id": message_id(record), "text": content}))
+        if not isinstance(content, list):
+            return events
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            btype = block.get("type")
+            if btype == "text" and isinstance(block.get("text"), str) and block["text"].strip():
+                events.append(make("assistant_text", {"message_id": message_id(record), "text": block["text"]}))
+            elif btype == "tool_use" and isinstance(block.get("name"), str):
+                fields = tool_use_fields(block["name"], block.get("input"))
                 if fields is None:
                     continue
-                data = {"id": _str_or_none(block.get("id")), "name": name}
+                tid = _str_or_none(block.get("id"))
+                if tid:
+                    tool_names[tid] = block["name"]
+                data = {"id": tid, "name": block["name"]}
                 data.update(fields)
                 events.append(make("tool_use", data))
         return events
 
     # user
     if record.get("isCompactSummary") is True:
-        return events
+        return [make("compact", {})]
     content = msg.get("content")
     if isinstance(content, list):
         tool_use_result = record.get("toolUseResult")
         for block in content:
             if not isinstance(block, dict) or block.get("type") != "tool_result":
                 continue
-            body = _tool_result_text(block.get("content"))
+            raw = block.get("content")
+            body, others, _ = _blocks(raw)
+            body = strip_system_tags(body or "", user_line=False)
+            is_error = block.get("is_error") is True
             rejected = is_rejection(body, tool_use_result)
-            feedback = None
-            feedback_truncated = False
-            excerpt_src = body
-            if rejected:
-                excerpt_src, raw_feedback = _split_feedback(body)
-                feedback, feedback_truncated = truncate(raw_feedback, max_text)
+            interrupted = body.lstrip().startswith(INTERRUPT_PREFIXES)
+            tid = _str_or_none(block.get("tool_use_id"))
+            name = tool_names.get(tid or "")
+            user_answer = name in ASK_USER_TOOL_NAMES and not rejected
+            if is_error or rejected or name in FULL_TOOL_NAMES or name in ASK_USER_TOOL_NAMES:
+                text, truncated, full = body, False, len(body)
+            else:
+                text, truncated, full = head_tail(body, max_result)
             events.append(make("tool_result", {
-                "tool_use_id": _str_or_none(block.get("tool_use_id")),
-                "is_error": block.get("is_error") is True,
-                "excerpt": truncate(excerpt_src, max_excerpt)[0],
-                "rejected": rejected,
-                "user_feedback": feedback,
-                "user_feedback_truncated": feedback_truncated,
+                "tool_use_id": tid, "is_error": is_error, "rejected": rejected, "interrupted": interrupted,
+                "user_answer": user_answer, "text": text, "full_chars": full, "truncated": truncated,
+                "attachments": others,
             }))
-    text, others, has_tool_result = _content_text(content)
-    if has_tool_result or text is None:
+    text, others, has_tool_result = _blocks(content)
+    if has_tool_result:
         return events
-    if record.get("isMeta") is not True:
-        text = strip_system_tags(text)
-        if not text.strip():
-            return events
-    stripped = text.lstrip()
     if record.get("isMeta") is True:
+        body = text or ""
+        stripped = body.lstrip()
         if stripped.startswith(SKILL_BASE_DIR_PREFIX):
             first_line = stripped.split("\n", 1)[0]
             events.append(make("skill_text", {
@@ -444,20 +556,49 @@ def record_to_events(record: Dict[str, Any], file_index: int, line_no: int,
                 "body_sha256": sha256_text(skill_body(stripped)),
                 "source_tool_use_id": _str_or_none(record.get("sourceToolUseID")),
             }))
+        elif _dict(record.get("origin")).get("kind") in PEER_ORIGIN_KINDS:
+            report = strip_system_tags(body, user_line=False).strip()
+            events.append(make("subagent_report", {
+                "from": _str_or_none(_dict(record.get("origin")).get("from")), "text": report}))
         elif stripped.startswith(COMMAND_TAG_PREFIXES):
-            data = _command_event_data(stripped, max_excerpt)
+            data = _command_event_data(stripped)
             if data:
                 events.append(make("command", data))
         return events
+    raw = text or ""
+    for n in _notifications(raw):
+        events.append(make("task_notification", n))
+    body = strip_system_tags(raw, user_line=True)
+    stripped = body.strip()
     if stripped.startswith(INTERRUPT_PREFIXES):
         variant = "tool_use" if stripped.startswith(INTERRUPT_TOOL_USE) else "request"
         events.append(make("interrupt", {"variant": variant}))
         return events
     if stripped.startswith(COMMAND_TAG_PREFIXES):
-        data = _command_event_data(stripped, max_excerpt)
+        data = _command_event_data(stripped)
         if data:
             events.append(make("command", data))
         return events
-    short, truncated = truncate(text.strip(), max_text)
-    events.append(make("user_prompt", {"text": short, "truncated": truncated, "attachments": others}))
+    if stripped.startswith(SHELL_TAG_PREFIXES):
+        m = SHELL_INPUT_RE.search(stripped)
+        if m:
+            events.append(make("shell_input", {"command": m.group(1).strip()}))
+        outs = [r.search(stripped) for r in SHELL_OUTPUT_RES]
+        if any(outs):
+            stdout = outs[0].group(1) if outs[0] else ""
+            stderr = outs[1].group(1) if outs[1] else ""
+            combined = stdout.rstrip("\n")
+            if stderr.strip():
+                combined = (combined + "\n" if combined else "") + "stderr:\n" + stderr.rstrip("\n")
+            shown, truncated, full = head_tail(combined, max_result)
+            events.append(make("shell_output", {"stdout": stdout, "stderr": stderr, "text": shown,
+                                                "truncated": truncated, "full_chars": full}))
+        return events
+    origin = _non_human_origin(record)
+    if origin is not None:
+        events.append(make("non_human", {"key": origin[0], "value": origin[1]}))
+        return events
+    if not stripped and not others:
+        return events
+    events.append(make("user_prompt", {"text": stripped, "attachments": others, "queued": False}))
     return events

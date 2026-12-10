@@ -22,8 +22,8 @@ def assistant(content, msg_id="m1"):
             "message": {"id": msg_id, "role": "assistant", "content": content}}
 
 
-def events(record, max_text=2000, max_excerpt=300):
-    return cf.record_to_events(record, 0, 1, max_text, max_excerpt)
+def events(record, max_result=2000, tool_names=None):
+    return cf.record_to_events(record, 0, 1, max_result, {} if tool_names is None else tool_names)
 
 
 def kinds(record):
@@ -35,6 +35,7 @@ class UserPromptTest(unittest.TestCase):
         ev = events(user("こんにちは"))
         self.assertEqual([e.kind for e in ev], ["user_prompt"])
         self.assertEqual(ev[0].data["text"], "こんにちは")
+        self.assertFalse(ev[0].data["queued"])
         ev = events(user([{"type": "text", "text": "ブロック"}]))
         self.assertEqual(ev[0].data["text"], "ブロック")
         self.assertEqual(ev[0].data["attachments"], [])
@@ -44,22 +45,39 @@ class UserPromptTest(unittest.TestCase):
         self.assertEqual([e.kind for e in ev], ["user_prompt"])
         self.assertEqual(ev[0].data["attachments"], ["image"])
 
-    def test_image_only_is_not_prompt(self):
-        self.assertEqual(kinds(user([{"type": "image", "source": {}}])), [])
+    def test_image_only_is_prompt(self):
+        ev = events(user([{"type": "image", "source": {}}]))
+        self.assertEqual([e.kind for e in ev], ["user_prompt"])
+        self.assertEqual(ev[0].data["text"], "")
+        self.assertEqual(ev[0].data["attachments"], ["image"])
 
-    def test_truncated(self):
-        ev = events(user("あ" * 50), max_text=10)
-        self.assertEqual(ev[0].data["text"], "あ" * 10)
-        self.assertTrue(ev[0].data["truncated"])
+    def test_not_truncated(self):
+        ev = events(user("あ" * 50000), max_result=10)
+        self.assertEqual(ev[0].data["text"], "あ" * 50000)
 
     def test_not_prompts(self):
         self.assertNotIn("user_prompt", kinds(user([{"type": "tool_result", "tool_use_id": "t", "content": "x"}])))
         self.assertEqual(kinds(user("meta", isMeta=True)), [])
-        self.assertEqual(kinds(user("summary", isCompactSummary=True)), [])
+        self.assertEqual(kinds(user("summary", isCompactSummary=True)), ["compact"])
         self.assertEqual(kinds(user("<local-command-stdout>ok</local-command-stdout>")), [])
         self.assertEqual(kinds(user("<command-name>/clear</command-name>")), ["command"])
         self.assertEqual(kinds(user("<system-reminder>\n注記\n</system-reminder>")), [])
         self.assertEqual(kinds(user([{"type": "text", "text": "<system-reminder>注記</system-reminder>\n"}])), [])
+        note = "<task-notification><tool-use-id>t1</tool-use-id><task-id>a1</task-id></task-notification>"
+        self.assertEqual(kinds(user(note)), ["task_notification"])
+        self.assertEqual(kinds(user([{"type": "text", "text": note}])), ["task_notification"])
+        self.assertEqual(kinds(user("<bash-input>ls</bash-input>")), ["shell_input"])
+        self.assertEqual(kinds(user("<bash-stdout>a</bash-stdout>")), ["shell_output"])
+        self.assertEqual(kinds(user("<bash-stderr>e</bash-stderr>")), ["shell_output"])
+        side = "<side-sessions-event>x</side-sessions-event>\n<system-reminder>y</system-reminder>"
+        self.assertEqual(kinds(user(side, turnOrigin="host_synthetic")), ["non_human"])
+        self.assertEqual(kinds(user("タグの無い文", turnOrigin="host_synthetic")), ["non_human"])
+
+    def test_human_origin(self):
+        self.assertEqual(kinds(user("打った", turnOrigin="human", origin={"kind": "human"})), ["user_prompt"])
+        self.assertEqual(kinds(user("キーなし")), ["user_prompt"])
+        ev = events(user("x", turnOrigin="mystery"))
+        self.assertEqual(ev[0].data, {"key": "turnOrigin", "value": "mystery"})
 
     def test_system_reminder_removed(self):
         ev = events(user("<system-reminder>前</system-reminder>\n直して\n<system-reminder>後</system-reminder>"))
@@ -80,33 +98,50 @@ REJECT = ("The user doesn't want to proceed with this tool use. The tool use was
 
 
 class ToolResultTest(unittest.TestCase):
-    def result(self, content, tool_use_result=None, is_error=True, max_text=2000, max_excerpt=300):
+    def result(self, content, tool_use_result=None, is_error=True, max_result=2000, name=None):
         extra = {}
         if tool_use_result is not None:
             extra["toolUseResult"] = tool_use_result
         rec = user([{"type": "tool_result", "tool_use_id": "t1", "is_error": is_error, "content": content}], **extra)
-        ev = events(rec, max_text=max_text, max_excerpt=max_excerpt)
+        ev = events(rec, max_result=max_result, tool_names={"t1": name} if name else {})
         self.assertEqual(len(ev), 1)
         return ev[0].data
 
     def test_string_and_list_content(self):
-        d = self.result("x" * 500, is_error=False, max_excerpt=20)
-        self.assertEqual(d["excerpt"], "x" * 20)
-        d = self.result([{"type": "text", "text": "a"}, {"type": "text", "text": "b"}], is_error=False)
-        self.assertEqual(d["excerpt"], "a\nb")
+        d = self.result("x" * 500, is_error=False, max_result=100)
+        self.assertTrue(d["truncated"])
+        self.assertEqual(d["full_chars"], 500)
+        self.assertIn("中略", d["text"])
+        d = self.result([{"type": "text", "text": "a"}, {"type": "text", "text": "b"}, {"type": "image"}], is_error=False)
+        self.assertEqual(d["text"], "a\nb")
+        self.assertEqual(d["attachments"], ["image"])
         self.assertFalse(d["rejected"])
+        self.assertFalse(d["truncated"])
+
+    def test_full_text_kept(self):
+        self.assertEqual(self.result("e" * 5000, is_error=True)["text"], "e" * 5000)
+        self.assertEqual(self.result("r" * 5000, is_error=False, name="Agent")["text"], "r" * 5000)
+        d = self.result("q" * 5000, is_error=False, name="AskUserQuestion")
+        self.assertEqual(d["text"], "q" * 5000)
+        self.assertTrue(d["user_answer"])
+        self.assertFalse(self.result(REJECT, is_error=True, name="AskUserQuestion")["user_answer"])
+
+    def test_system_reminder_removed_from_result(self):
+        d = self.result("中身\n<system-reminder>注記</system-reminder><task-notification>残る</task-notification>",
+                        is_error=False)
+        self.assertNotIn("注記", d["text"])
+        self.assertIn("<task-notification>残る</task-notification>", d["text"])
 
     def test_rejected_by_body_or_tool_use_result(self):
         self.assertTrue(self.result(REJECT)["rejected"])
         self.assertTrue(self.result("Error", tool_use_result="User rejected tool use")["rejected"])
 
-    def test_feedback(self):
+    def test_feedback_kept_in_text(self):
         reason = "い" * 500
-        d = self.result(REJECT + " To tell you how to proceed, the user said:\n" + reason, max_text=100)
+        d = self.result(REJECT + " To tell you how to proceed, the user said:\n" + reason, max_result=100)
         self.assertTrue(d["rejected"])
-        self.assertEqual(d["user_feedback"], "い" * 100)
-        self.assertTrue(d["user_feedback_truncated"])
-        self.assertNotIn("い", d["excerpt"])
+        self.assertTrue(d["text"].endswith(reason))
+        self.assertFalse(d["truncated"])
 
     def test_not_rejected(self):
         hook = "PreToolUse:Bash hook error: blocked"
@@ -114,6 +149,9 @@ class ToolResultTest(unittest.TestCase):
         auto = "Permission for this action was denied by the Claude Code auto mode classifier."
         self.assertFalse(self.result(auto, tool_use_result=auto)["rejected"])
         self.assertFalse(self.result("# memo\n" + REJECT, is_error=False)["rejected"])
+
+    def test_interrupted(self):
+        self.assertTrue(self.result("[Request interrupted by user for tool use]")["interrupted"])
 
 
 BODY = "# migiude: 本文\n\n1 行目。  \n2 行目。\n"
@@ -145,18 +183,79 @@ class LineTypeTest(unittest.TestCase):
         blob = {"type": "api-request-blob", "sessionId": "s", "message": {"content": [
             {"type": "text", "text": "x"}, {"type": "tool_use", "id": "t", "name": "Skill", "input": {"skill": "migiude"}}]}}
         self.assertEqual(events(blob), [])
-        self.assertEqual(events({"type": "attachment", "attachment": {"content": "migiude"}}), [])
+        self.assertEqual(events({"type": "attachment", "attachment": {"type": "hook_additional_context",
+                                                                       "content": "migiude"}}), [])
+        self.assertFalse(cf.is_event_line({"type": "attachment", "attachment": {"type": "deferred_tools_delta"}}))
         title = {"type": "custom-title", "customTitle": "名前"}
         self.assertEqual(events(title), [])
         self.assertEqual(cf.custom_title(title), "名前")
         self.assertIsNone(cf.custom_title(user("x")))
 
-    def test_system_command(self):
+    def test_system_command_and_compact(self):
         rec = {"type": "system", "content": "<command-name>/migiude</command-name><command-args>a</command-args>"}
         ev = events(rec)
         self.assertEqual(ev[0].kind, "command")
         self.assertEqual(ev[0].data, {"name": "migiude", "args": "a"})
-        self.assertEqual(events({"type": "system", "subtype": "compact_boundary", "content": "x"}), [])
+        self.assertEqual(kinds({"type": "system", "subtype": "compact_boundary", "content": "x"}), ["compact"])
+        self.assertEqual(kinds({"type": "system", "subtype": "other", "content": "x"}), [])
+
+
+class SpecialLinesTest(unittest.TestCase):
+    def test_queued_command(self):
+        human = {"type": "attachment", "attachment": {"type": "queued_command", "origin": {"kind": "human"},
+                                                      "prompt": "止めて"}}
+        ev = events(human)
+        self.assertEqual([e.kind for e in ev], ["user_prompt"])
+        self.assertTrue(ev[0].data["queued"])
+        blocks = {"type": "attachment", "attachment": {"type": "queued_command", "origin": {"kind": "human"},
+                                                       "prompt": [{"type": "text", "text": "ブロック"}]}}
+        self.assertEqual(events(blocks)[0].data["text"], "ブロック")
+        note = {"type": "attachment", "attachment": {"type": "queued_command", "origin": {"kind": "task-notification"},
+                "prompt": "<task-notification><tool-use-id>t1</tool-use-id><task-id>a1</task-id></task-notification>"}}
+        ev = events(note)
+        self.assertEqual([e.kind for e in ev], ["task_notification"])
+        self.assertEqual((ev[0].data["tool_use_id"], ev[0].data["task_id"]), ("t1", "a1"))
+
+    def test_peer_report(self):
+        rec = user([{"type": "text", "text": "報告" * 3000 + "<system-reminder>x</system-reminder>"}],
+                   isMeta=True, origin={"kind": "peer", "from": "a1"})
+        ev = events(rec)
+        self.assertEqual([e.kind for e in ev], ["subagent_report"])
+        self.assertEqual(ev[0].data, {"from": "a1", "text": "報告" * 3000})
+
+    def test_shell(self):
+        ev = events(user("<bash-input>ls</bash-input><bash-stdout>%s</bash-stdout><bash-stderr>err</bash-stderr>"
+                         % ("o" * 3000)))
+        self.assertEqual([e.kind for e in ev], ["shell_input", "shell_output"])
+        self.assertEqual(ev[0].data["command"], "ls")
+        self.assertTrue(ev[1].data["truncated"])
+        self.assertTrue(ev[1].data["text"].rstrip().endswith("err"))
+
+
+class HeadTailTest(unittest.TestCase):
+    def test_head_tail(self):
+        self.assertEqual(cf.head_tail("abc", 10), ("abc", False, 3))
+        text = "\n".join("行%03d" % i for i in range(1000))
+        out, truncated, full = cf.head_tail(text, 2000)
+        self.assertTrue(truncated)
+        self.assertEqual(full, len(text))
+        head, middle, tail = out.split("\n…（中略 ")[0], out, out.split("文字）…\n")[1]
+        self.assertTrue(head.endswith("行%03d" % int(head[-3:])))
+        self.assertLessEqual(len(head), 1200)
+        self.assertLessEqual(len(tail), 600)
+        self.assertTrue(text.startswith(head))
+        self.assertTrue(text.endswith(tail))
+        self.assertTrue(tail.startswith("行"))
+        omitted = int(middle.split("中略 ")[1].split(" 文字")[0])
+        self.assertEqual(omitted, len(text) - len(head) - len(tail))
+
+
+class AssistantTest(unittest.TestCase):
+    def test_text_and_thinking(self):
+        ev = events(assistant([{"type": "thinking", "thinking": "考え"}, {"type": "text", "text": "答え"},
+                               {"type": "text", "text": "  "}]))
+        self.assertEqual([e.kind for e in ev], ["assistant_message", "assistant_text"])
+        self.assertEqual(ev[1].data, {"message_id": "m1", "text": "答え"})
 
 
 class TimestampTest(unittest.TestCase):
@@ -191,36 +290,41 @@ class MiscTest(unittest.TestCase):
 class ToolUseFieldsTest(unittest.TestCase):
     def test_bash(self):
         command = "echo " + "a" * 30000
-        f = cf.tool_use_fields("Bash", {"command": command}, 50)
+        f = cf.tool_use_fields("Bash", {"command": command, "description": "説明"})
         self.assertEqual(len(f["command_head"]), cf.BASH_COMMAND_HEAD)
         self.assertEqual(f["command_key"], cf.sha256_text(command)[:12])
-        self.assertEqual(len(f["input_excerpt"]), 50)
-        g = cf.tool_use_fields("Bash", {"command": "echo   " + "a" * 30000 + "\n"}, 50)
+        self.assertEqual(f["input_view"], [("command", command, True), ("description", "説明", False)])
+        g = cf.tool_use_fields("Bash", {"command": "echo   " + "a" * 30000 + "\n"})
         self.assertEqual(f["command_key"], g["command_key"])
 
     def test_edits(self):
         f = cf.tool_use_fields("MultiEdit", {"file_path": "/p", "edits": [
-            {"old_string": "a" * 1000, "new_string": "b"}, {"old_string": "c", "new_string": "d"}]}, 10)
+            {"old_string": "a" * 1000, "new_string": "b"}, {"old_string": "c", "new_string": "d"}]})
         self.assertEqual(len(f["edits"]), 2)
-        self.assertEqual(f["edits"][0]["old_excerpt"], "a" * 10)
         self.assertEqual(f["edits"][0]["old_sha"], cf.sha256_text("a" * 1000))
-        w = cf.tool_use_fields("Write", {"file_path": "/p", "content": "z" * 1000}, 10)
+        self.assertIn(("edits[0].old_string", "a" * 1000, True), f["input_view"])
+        w = cf.tool_use_fields("Write", {"file_path": "/p", "content": "z" * 1000})
         self.assertIsNone(w["edits"][0]["old_sha"])
-        self.assertEqual(w["edits"][0]["new_excerpt"], "z" * 10)
-        n = cf.tool_use_fields("NotebookEdit", {"notebook_path": "/n.ipynb", "new_source": "x"}, 10)
+        self.assertIn(("content", "z" * 1000, True), w["input_view"])
+        n = cf.tool_use_fields("NotebookEdit", {"notebook_path": "/n.ipynb", "new_source": "x"})
         self.assertEqual(n["file_path"], "/n.ipynb")
-        self.assertIsNone(cf.tool_use_fields("Bash", "not a dict", 10))
+        self.assertIsNone(cf.tool_use_fields("Bash", "not a dict"))
 
-    def test_event_keeps_no_full_text(self):
-        rec = assistant([{"type": "tool_use", "id": "t", "name": "Write",
-                          "input": {"file_path": "/p", "content": "秘" * 5000}}])
-        ev = events(rec, max_excerpt=20)
-        self.assertNotIn("秘" * 21, repr(ev))
+    def test_inputs_are_not_truncated(self):
+        big = "秘" * 5000
+        for name, inp, label in (("Write", {"file_path": "/p", "content": big}, "content"),
+                                 ("Edit", {"file_path": "/p", "old_string": big, "new_string": big}, "new_string"),
+                                 ("Agent", {"prompt": big, "description": "d"}, "prompt")):
+            f = cf.tool_use_fields(name, inp)
+            self.assertIn((label, big, True), f["input_view"])
+        other = cf.tool_use_fields("Grep", {"pattern": big})
+        self.assertIn(big, other["input_view"][0][1])
 
-    def test_skill(self):
-        f = cf.tool_use_fields("Skill", {"skill": "migiude", "args": "x"}, 300)
+    def test_skill_and_send_message(self):
+        f = cf.tool_use_fields("Skill", {"skill": "migiude", "args": "x" * 5000})
         self.assertEqual(f["skill_name"], "migiude")
-        self.assertEqual(f["skill_args"], "x")
+        self.assertEqual(f["skill_args"], "x" * 5000)
+        self.assertEqual(cf.tool_use_fields("SendMessage", {"to": "a1", "message": "m"})["send_to"], "a1")
 
 
 if __name__ == "__main__":
