@@ -2,7 +2,7 @@
 
 ## レポート
 
-ファイル名は `bucho-report-<YYYYMMDD-HHMM>.md`。記録の場所が指定されていればそこ、なければ前処理で作った一時フォルダに置く。
+ファイル名は `bucho-report-<YYYYMMDD-HHMM>.md`。記録の場所が指定されていればそこ、なければ `mktemp -d` で作った一時フォルダ（作業フォルダの `.bucho/` とは別）に置く。
 
 ```markdown
 # migiude 監査レポート
@@ -12,6 +12,12 @@
 - セッション: migiude あり <N> 件 / 全 <M> 件
 - migiude の版: v0.1.2（<n> 件、うち近似 <n> 件）、v0.1.3（<n> 件、うち近似 <n> 件）、特定できず（<n> 件）
 - 読めなかった行: 壊れた行 <n>、巨大な行 <n>
+- 読めなかったファイル: <n>（あれば。ファイルと理由は index.json の warnings）
+- 発言にしなかった user 行: <由来=値> <n> 行、…（あれば。形を確かめていない値には「未知の由来。人の発言を取りこぼしているおそれ」と添える）
+- 最後まで読めなかったセッション: <session_id> part <n> から未読（あれば）
+- 所見を作れなかった束: <束のセッション>（あれば）
+- メモを書けなかった束: <束のセッション>（原因）（あれば）
+- （上の 3 つがあれば）cursor は <時刻> より後に進めていない
 
 ## 提案一覧
 | ID | 種類 | 要約 | 根拠 | 入る場所 |
@@ -28,7 +34,7 @@
   - 入る場所: <理由>
   - 守らないと起きたこと: <理由>
 - 根拠
-  - <session_id> turn <n>（<日時>、<シグナル>、版 <tag>（版は近似））: 「<抜粋>」 → <起きたこと>
+  - <session_id> turn <n>（E<m>、<日時>、<シグナル>、版 <tag>（版は近似））: 「<抜粋>」 → <起きたこと>
   - （版が近似でない根拠は「（版は近似）」を付けない。版を特定できない根拠は「版は特定できず」と書く）
   - 前回保留から戻した提案は、記録の根拠を「前回の監査の根拠 <N> セッション / <M> 件（詳細は <前回のレポートのパス>）」の 1 行で示し、今回の根拠があればその下に並べる
 - 備考: <前回保留（<前回の監査の日時>）、前回不採用、前回採用・PR 未マージ（PR の URL）、種類の食い違いなど>
@@ -71,13 +77,15 @@
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "cursor": "2026-12-08T23:00:00+09:00",
   "audits": [
     {
       "audited_at": "2026-12-08T23:00:00+09:00",
       "range": {"since": "2026-12-01T00:00:00+09:00", "until": "2026-12-08T23:00:00+09:00", "sessions": [], "paths": [], "project": null},
       "session_ids": ["…"],
+      "incomplete_sessions": [{"session_id": "…", "started_at": "…", "reason": "unread | no_findings | memo_unwritable"}],
+      "preprocess_schema_version": 2,
       "report": "bucho-report-20261208-2300.md",
       "proposals": [
         {
@@ -88,7 +96,7 @@
           "proposal": "変更案（どこに何を書く・直す・消すか）",
           "rule_latest": "その時点の最新の migiude の該当ルールの引用、または null",
           "evidence_count": {"sessions": 2, "items": 3},
-          "evidence": [{"session_id": "…", "turn": 7}],
+          "evidence": [{"session_id": "…", "turn": 7, "entry": 123, "uuid": "元の行の uuid、または null"}],
           "decision": "adopted | rejected | pending | carried",
           "pr": "https://github.com/… または null",
           "carried_from": {"audited_at": "…", "id": "P2"},
@@ -109,12 +117,15 @@
   - 範囲が期間だけで決まっている（`--project`、`--session`、`--path` を含まない）。
   - `since` が前回の `cursor` 以前（`since` が無い、または `cursor` が無い初回を含む）。
 - 更新する値は `max(前回の cursor, until)`。`until` を指定しなかったときは、監査を始めた時刻を `until` とする。
+- ただし、今回の監査に分析を終えられなかったセッション（`incomplete_sessions`。最後まで読めなかったセッション、所見を作れなかった束やメモを書けなかった束のセッション）があれば、更新する値をそれらの `started_at` の最も早いものとの小さいほうにする（`min(max(前回の cursor, until), 最も早い started_at)`）。前回の `cursor` より前には戻さない。次回の `--since <cursor>` にそれらのセッションが入り、もう一度読まれる。同じ提案の同じ根拠は集約の手順 3 で除かれ、保留の提案とは集約の手順 7 でまとまるので、提案は重ならない。
 - 条件に当たらない監査（プロジェクトで絞った監査、セッション ID・パスの監査、前回の `cursor` より後から始まる期間、過去の窓）は、`audits` に追記するだけにする。`cursor` を進めると、監査していないセッションが次回の範囲から外れるため。
 
 ### proposals
 
 - `proposals[]` には、一覧とレポートと PR に要る項目（`kind`、`stage`、`summary`、`proposal`、`rule_latest`、`evidence_count`）を残す。前回保留の提案を、根拠のセッションを読み直さずに一覧に戻すため（[audit.md](audit.md) の「集約の手順」7）。
-- `proposals[].evidence` には、提案の根拠の（`session_id`, `turn`）の組だけを残す（発言の抜粋は残さない）。残すのは採否に関わらない。次回の集約で除くのは、`adopted`・`rejected` になった提案の根拠だけ（[audit.md](audit.md) の「集約の手順」3）。
+- `proposals[].evidence` には、提案の根拠の位置（`session_id`、`turn`、`entry`、`uuid`）だけを残す（発言の抜粋は残さない）。`uuid` は集約の時点で `meta.json` の `entry_uuids` から引いておく（作業フォルダは監査の終わりに消すため）。残すのは採否に関わらない。照合は（`session_id`, `uuid`）で行う。`turn` と `entry` は前処理の規則で振り直されうるので、照合には使わず、レポートとの対応を見るためだけに残す。次回の集約で除くのは、`adopted`・`rejected` になった提案と同じ提案の、同じ根拠だけ（[audit.md](audit.md) の「集約の手順」3）。
+- `preprocess_schema_version` には、その監査の `index.json` の `schema_version` を残す。`entry` の意味が変わったかを後で確かめるため。
+- 記録の `schema_version` が 1 の古いファイルは、そのまま読む。根拠に `uuid` が無いので集約の手順 3 では照合しない（除かない）。追記する要素は新しい形で書き、ファイルの `schema_version` を 2 にする。
 - 採否の書き方
   - 今回の提案は、今回の `audits[]` の要素の `proposals[]` に書く。ユーザーが ID で答えたら、選ばれた ID を `adopted`、それ以外の ID を `rejected` にする。返事が無いまま終えるときだけ、すべてを `pending` にする。採用した提案には、作った PR の URL を `pr` に入れる。
   - 前回保留から戻した提案（今回の提案とまとめたものを含む）は、今回の要素に新しい ID で書き、`carried_from` に前回の要素（`audited_at` と `id`）を入れる。`evidence` と `evidence_count` は、前回の根拠と今回の根拠を合わせたものにする。前回の要素は `decision` を `carried` に書き換え、`carried_to` に今回の要素を入れる。
