@@ -26,8 +26,8 @@ migiude を良くするための監査。過去のセッションで migiude が
 
 ## 2. 前処理
 
-1. `git fetch origin --tags` を実行する（版の照合と PR の派生元に使う）。
-2. 作業フォルダを、リポジトリのルートの `.bucho/<YYYYMMDD-HHMMSS>/` に作る。`.bucho/.gitignore` が無ければ `*` の 1 行で作る（中身を git が追跡しないようにし、リポジトリのファイルには手を入れない）。前処理の出力（会話の記録）、展開した migiude、サブエージェントのメモを、分析の間だけここに置く。レポートはここに置かない（5）。
+1. `git fetch origin --tags` を実行する（版の特定と照合、PR の派生元に使う）。
+2. 作業フォルダを、リポジトリのルートの `.bucho/<YYYYMMDD-HHMMSS>/` に作る。`.bucho/.gitignore` が無ければ `*` の 1 行で作る（中身を git が追跡しないようにし、リポジトリのファイルには手を入れない）。前処理の出力（会話の記録）とサブエージェントのメモを、分析の間だけここに置く。レポートはここに置かない（5）。
 
    ```bash
    w="$(git rev-parse --show-toplevel)/.bucho/$(date +%Y%m%d-%H%M%S)"; mkdir -p "$w" && { test -f "${w%/*}/.gitignore" || printf '*\n' > "${w%/*}/.gitignore"; }; echo "exit=$?"; echo "$w"
@@ -45,14 +45,13 @@ migiude を良くするための監査。過去のセッションで migiude が
    - 2: 範囲の引数か出力先の誤り。stderr の内容を直して実行し直す。
    - 3: 対象のファイルを 1 つも開けなかった。[references/troubleshooting.md](references/troubleshooting.md) に従い、読めない場所と進め方をユーザーに伝えて止める。
    - それ以外（1 など）: スクリプトの不具合。stderr を添えて伝え、止める。
-5. 最新の migiude（`origin/main`）を作業フォルダに展開する。`tar -x -C` は展開先が無いと失敗するので、先に展開先を作る。展開後の migiude は `<作業フォルダ>/migiude-latest/skills/migiude` にある（このパスを 3 のブリーフと 7 で使う）。
+5. 作業ツリーの `skills/migiude` が最新の migiude（`origin/main`）と同じ中身かを確かめる。
 
    ```bash
-   mkdir -p "<作業フォルダ>/migiude-latest" && git archive origin/main skills/migiude | tar -x -C "<作業フォルダ>/migiude-latest"; echo "exit=$?"
-   test -f "<作業フォルダ>/migiude-latest/skills/migiude/SKILL.md"; echo "exit=$?"
+   git diff --quiet origin/main -- skills/migiude; echo "exit=$?"
    ```
 
-   パイプの終了コードは `tar` のものなので、`git archive` が失敗しても（ref が無いなど）0 になり、展開先が空のまま残る。そのため展開の後に `SKILL.md` があるかを `test -f` で確かめる。どちらかの終了コードが 0 でなければ、原因を伝えて止める。空の展開先のまま進むと、3 の分析も 7 の照合も誤る。
+   0 なら、ローカルの `skills/migiude/`（リポジトリのルートからの相対パス。チェックアウトしているブランチは問わない）を最新の migiude として、3 のブリーフと 4 の集約、7 の照合で参照する。0 以外なら、ローカルが古いか手元で書き換え中なので、止めて最新化（`origin/main` に追いつかせるか、書き換え中の変更を片付ける）をユーザーに頼む。古い版や書き換え中の版で進むと、3 の分析も 7 の照合も誤る。
 6. migiude が読み込まれたセッションが 0 件なら、その旨と範囲を伝え、3（分析）を飛ばす。
    - 記録に `pending` の提案があれば、4〜6（集約、レポートと一覧、採否と PR）は記録の提案だけで行う。
    - 無ければ 4〜6 も飛ばして 7（個人設定の削除）と 8（記録）に進む。レポートは「対象」「個人設定の削除」「削除候補」の節だけで書く（7 で消す前に対象を載せるため）。
@@ -62,14 +61,7 @@ migiude を良くするための監査。過去のセッションで migiude が
 ## 3. 分析（サブエージェントに分担する）
 
 - `index.json` から、migiude が読み込まれたセッションを、版（`migiude_version.tag`）とプロジェクトでまとめて束ねる。大きさは会話の記録の文字数（`transcript_chars`）で測る。束ね方は [references/audit.md](references/audit.md) の「束ね方」。
-- 必要な版の migiude を作業フォルダに展開する。2 の 5 と同じく、先に展開先を作り、展開の後に `SKILL.md` があるかを確かめる。無ければ原因を伝えて止める。
-
-  ```bash
-  mkdir -p "<作業フォルダ>/migiude-<tag>" && git archive <tag> skills/migiude | tar -x -C "<作業フォルダ>/migiude-<tag>"; echo "exit=$?"
-  test -f "<作業フォルダ>/migiude-<tag>/skills/migiude/SKILL.md"; echo "exit=$?"
-  ```
-
-  展開後の migiude は `<作業フォルダ>/migiude-<tag>/skills/migiude` にあり、このパスをブリーフの「そのセッションの時点の migiude」に入れる。
+- サブエージェントが Read で読む migiude は、最新の版（ローカルの `skills/migiude/`）だけ。セッションの時点の版はブリーフに渡さない。サブエージェントは、当時あったはずのルールを `rule_at_session` の候補として挙げるだけにし、当時の版に実際にあったかは 4 の集約で監督が `git show <tag>:skills/migiude/<file>` で確かめる。
 - 立てる前に、セッション数、part の数、会話の記録の文字数の合計、立てるサブエージェントの数をチャットで伝える。合計が 1,000,000 文字以下なら返事を待たずに立てる。超えるときは、範囲を狭めるか、このまま進めるかを聞き、返事を待つ。
 - 束ごとにサブエージェントを立て、[references/audit.md](references/audit.md) の「ブリーフの雛形」を埋めて渡す。メモの置き場所は `<作業フォルダ>/notes/<束の番号>.md`（`notes/` は先に作っておく）。サブエージェントを裏で並列に動かせるなら並列にする。一度に動かすのは最大 4 体で、残りは終わり次第に立てる。
 - サブエージェントは、束のセッションの part を先頭から順にすべて読み、part を 1 つ読み終えるごとに所見の候補をメモに書き足す。元の JSONL は読まない。分析は前処理の出力だけで完結させる。
@@ -97,7 +89,7 @@ migiude を良くするための監査。過去のセッションで migiude が
 
 監査のたびに行う（採用が 0 件でも、migiude が読み込まれたセッションが 0 件でも行う）。PR がある監査では PR の後に行う。手順は [references/cleanup.md](references/cleanup.md)。
 
-- 照合の相手は最新の migiude（`origin/main` の `skills/migiude/`。2 の 5 で展開したもの）。6 の PR はまだマージされていないので、照合に含めない。
+- 照合の相手は最新の migiude（2 の 5 で `origin/main` と同じ中身だと確かめたローカルの `skills/migiude/`）。6 の PR はまだマージされていないので、照合に含めない（6 の書き換えは別の worktree で行い、ローカルの `skills/migiude/` は変えない）。
 - 消すのは、効く場面が開発の依頼（migiude が発動する場面）に限られ、migiude ですでにカバーされている記述だけ。言語・文体・秘密情報・ツールの使い方のように場面を問わない記述は、migiude に同じルールがあっても消さない。
 - 消す対象をレポートの「個人設定の削除」の節に全文で載せてから消す。
 - リポジトリ内の CLAUDE.md / AGENTS.md は、削除候補としてレポートに載せるだけにする。

@@ -13,7 +13,7 @@
 
 ## 照合のしかた
 
-1. 最新の migiude を読む。SKILL.md の「2. 前処理」で展開した `<作業フォルダ>/migiude-latest/skills/migiude` を使う（`git show origin/main:skills/migiude/<file>` と同じ中身）。
+1. 最新の migiude を読む。リポジトリのローカルの `skills/migiude/` を使う（SKILL.md の「2. 前処理」の 5 で、`origin/main` と同じ中身だと確かめたもの）。
 2. 対象のファイルを、記述の単位（箇条書きの 1 項目、または見出しの下の段落）に分ける。
 3. 記述ごとに、migiude に同じ要求のルールがあるかを判定する。「カバー済み」は次のすべてを満たすとき。
    - 記述が効く場面が、migiude が発動する場面（開発の依頼。migiude の description の範囲）に限られる。個人の CLAUDE.md・rules・メモリは migiude が発動しないセッション（調査、質問など）でも読み込まれるので、場面を問わない記述を消すと、そのセッションでルールが失われる。
