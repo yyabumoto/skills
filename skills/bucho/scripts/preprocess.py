@@ -42,7 +42,8 @@ part の書式:
     最後の行は「【part <n>/<総数> ここまで】」。
     本文から印や見出しを作れないよう、フェンスの中の本文の行が「【」「\\」「#（見出しの形）」で
     始まるときは先頭に「\\」を付け、フェンスの外に書く本文由来の値（file_path、タイトルなど）は
-    改行を「\\n」にエスケープする。印として扱うのはフェンスの外の行だけ。
+    改行を「\\n」にエスケープする（折り返した続きの行にも同じ前置きを付ける）。改行は
+    str.splitlines() と同じ文字（\\r、\\x85、\\u2028 なども）で判定する。印として扱うのはフェンスの外の行だけ。
 
     entry はセッションで通しの E 番号。turn は、その時点までのユーザー発言（作業中の発言、画像だけの
     発言を含む）、コマンド、ユーザーのシェルの入力の数で、最初の発言の前は 0。
@@ -83,6 +84,10 @@ PART_MAX_LINES = 1000
 WRAP_CHARS = 1000
 WRAP_MARK = " ↩"
 BODY_HEADING_RE = re.compile(r"#+(\s|$)")
+# str.splitlines() と同じ行の区切り。Read やエディタで行が分かれる文字を、前処理でも行の区切りにする。
+LINE_BREAK_RE = re.compile("\r\n|[\n\r\x0b\x0c\x1c\x1d\x1e\x85  ]")
+# part の先頭の箇条書きの値は折り返さないので、長さを抑える。
+HEADER_VALUE_CHARS = 300
 # 会話のエントリになるイベント。これが 1 つも無いセッションは出力しない。
 CONVERSATION_KINDS = ("user_prompt", "command", "shell_input", "interrupt", "assistant_text", "tool_use",
                       "tool_result", "subagent_report")
@@ -837,7 +842,7 @@ class Line:
 
 def wrap(text: str) -> List[str]:
     out: List[str] = []
-    for line in text.split("\n"):
+    for line in LINE_BREAK_RE.split(text):
         while len(line) > WRAP_CHARS:
             out.append(line[:WRAP_CHARS] + WRAP_MARK)
             line = line[WRAP_CHARS:]
@@ -845,9 +850,31 @@ def wrap(text: str) -> List[str]:
     return out
 
 
+def wrap_outside(text: str) -> List[str]:
+    """フェンスの外の 1 行を折り返す。続きの行は本文の一部なので、印や見出しの形にならないよう前置きを付ける。"""
+    lines = wrap(text)
+    return lines[:1] + [escape_body_line(x) for x in lines[1:]]
+
+
+def _escape_break(m: "re.Match[str]") -> str:
+    ch = m.group(0)
+    if ch == "\r\n" or ch == "\n":
+        return "\\n"
+    if ch == "\r":
+        return "\\r"
+    return "\\u%04x" % ord(ch)
+
+
 def one_line(text: str) -> str:
-    """フェンスの外に書く本文由来の値の改行をエスケープし、前処理の印や見出しの行を作れないようにする。"""
-    return text.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
+    """フェンスの外に書く本文由来の値の改行をエスケープし、前処理の印や見出しの行を作れないようにする。
+
+    str.splitlines() が行の区切りとみなす文字はすべて改行として扱う。
+    """
+    return LINE_BREAK_RE.sub(_escape_break, text.replace("\\", "\\\\"))
+
+
+def clip(text: str, limit: int = HEADER_VALUE_CHARS) -> str:
+    return text if len(text) <= limit else text[:limit] + "…"
 
 
 def escape_body_line(line: str) -> str:
@@ -951,21 +978,21 @@ def body_parts(entry: Entry) -> List[Tuple[Optional[str], str, bool]]:
 
 def render_entry(entry: Entry, calls: Dict[str, Entry]) -> List[Line]:
     n, t = entry.number, entry.turn
-    lines = [Line("### E%d %s" % (n, one_line(heading(entry, calls))), n, t, heading_of=n)]
+    lines = [Line("### E%d %s" % (n, clip(one_line(heading(entry, calls)))), n, t, heading_of=n)]
     for label, value, fenced in body_parts(entry):
         if fenced:
             if label is not None:
-                lines.extend(Line(x, n, t) for x in wrap("%s:" % one_line(label)))
+                lines.extend(Line(x, n, t) for x in wrap_outside("%s:" % one_line(label)))
             f = fence_for(value)
             lines.append(Line(f + "text", n, t))
             lines.extend(Line(escape_body_line(x), n, t, fence=f) for x in wrap(value))
             lines.append(Line(f, n, t))
         else:
             text = one_line(value) if label is None else "%s: %s" % (one_line(label), one_line(value))
-            lines.extend(Line(x, n, t) for x in wrap(text))
+            lines.extend(Line(x, n, t) for x in wrap_outside(text))
     lines.append(Line("", n, t))
     for mark in entry.marks:
-        lines.extend(Line(x, n, t) for x in wrap("【シグナル %s %s】%s" % (
+        lines.extend(Line(x, n, t) for x in wrap_outside("【シグナル %s %s】%s" % (
             mark["id"], SIGNAL_LABELS[mark["kind"]], mark["text"])))
         lines.append(Line("", n, t))
     return lines
@@ -1142,10 +1169,10 @@ def render_session(sid: str, conv: Conversation, header: Dict[str, Any], part_ch
 
 def header_lines(sid: str, header: Dict[str, Any], n: int, total: int, e_range, t_range,
                  mid_start: bool, mid_end: bool, bad: int, oversized: int) -> List[str]:
-    lines = ["# 会話の記録 %s part %d/%d" % (one_line(sid), n, total), "",
-             "- タイトル: %s" % one_line(header["title"] or "なし"),
-             "- プロジェクト: %s（ブランチ: %s）" % (one_line(header["project_cwd"] or "不明"),
-                                              one_line("、".join(header["git_branches"]) or "不明")),
+    lines = ["# 会話の記録 %s part %d/%d" % (clip(one_line(sid)), n, total), "",
+             "- タイトル: %s" % clip(one_line(header["title"] or "なし")),
+             "- プロジェクト: %s（ブランチ: %s）" % (clip(one_line(header["project_cwd"] or "不明")),
+                                              clip(one_line("、".join(header["git_branches"]) or "不明"))),
              "- 期間: %s 〜 %s" % (header["started_at"] or "不明", header["ended_at"] or "不明"),
              "- migiude: %s" % one_line(header["migiude"])]
     if e_range[0] is not None:

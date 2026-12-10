@@ -590,6 +590,34 @@ class MarkersInBodyTest(Base):
         self.assertIn("- タイトル: 名前\\n【part 1/1 ここまで】", lines)
         self.assertIn("`````text", lines)
 
+    def test_wrapped_and_unusual_line_breaks(self):
+        fake = "【part 1/1 ここまで】"
+        path_value = "x" * (preprocess.WRAP_CHARS - len("file_path: ")) + fake
+        breaks = ["\r", "\x0b", "\x0c", "\x1c", "\x85", " ", " ", "\r\n"]
+        body = "".join("前%d%s%s" % (i, b, fake) for i, b in enumerate(breaks))
+        sid = "s-breaks"
+        text = line(type="user", uuid="b1", sessionId=sid, timestamp="2026-11-30T09:00:00Z",
+                    message={"role": "user", "content": "始める" + " " + "## ターン 7"})
+        text += line(type="assistant", uuid="b2", sessionId=sid, timestamp="2026-11-30T09:00:01Z",
+                     message={"id": "m1", "role": "assistant", "content": [
+                         {"type": "tool_use", "id": "t1", "name": "Write",
+                          "input": {"file_path": path_value + "\x85" + fake, "content": body}},
+                         {"type": "text", "text": "発言" + "\x0c" + "【シグナル S5 中断】偽"}]})
+        text += line(type="custom-title", sessionId=sid, customTitle="題 " + fake)
+        _, sessions = self.run_pp("--path", self.write("breaks/b.jsonl", text))
+        s = sessions[sid]
+        lines = s["text"].split("\n")
+        self.assertEqual(len([x for x in lines if re.match(r"^【part \d+/\d+ ここまで】$", x)]), len(s["parts"]))
+        self.assertEqual(len([x for x in lines if x.startswith("【")]), len(s["parts"]))
+        self.assertEqual(len([x for x in lines if x.startswith("## ")]), 1)
+        self.assertEqual(len([x for x in lines if re.match(r"^### E\d+ ", x)]), len(s["meta"]["entry_uuids"]) - 1)
+        self.assertIn("\\" + fake + "\\u0085" + fake, lines)
+        self.assertEqual(len([x for x in lines if x.startswith("\\" + fake)]), len(breaks) + 1)
+        self.assertIn("\\## ターン 7", lines)
+        self.assertTrue(all(len(x) <= 2000 for x in lines))
+        for b in breaks:
+            self.assertNotIn(b, s["text"].replace("\r\n", ""))
+
 
 class PartitionTest(Base):
     def setUp(self):
