@@ -26,7 +26,7 @@ USER_ONLY_SYSTEM_TAG_RE = re.compile(r"<(task-notification|side-sessions-event)>
 HUMAN_TURN_ORIGINS = ("human",)
 HUMAN_ORIGIN_KINDS = ("human",)
 # 発言にしなかった user 行の値のうち、形を確かめたもの。これ以外は warnings で知らせる。
-KNOWN_TURN_ORIGINS = ("human", "host_synthetic")
+KNOWN_TURN_ORIGINS = ("human", "host_synthetic", "task_notification")
 KNOWN_ORIGIN_KINDS = ("human", "peer", "task-notification")
 ASK_USER_TOOL_NAMES = ("AskUserQuestion",)
 SEND_MESSAGE_TOOL_NAMES = ("SendMessage",)

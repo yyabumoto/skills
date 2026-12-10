@@ -40,6 +40,9 @@ part の書式:
     中身のバッククォートより長いフェンスで囲む。1,000 文字を超える行は折り返し、末尾に「 ↩」を付ける。
     シグナルの印「【シグナル S<n> <種類>】<説明>」は、きっかけのエントリの直後に置く。
     最後の行は「【part <n>/<総数> ここまで】」。
+    本文から印や見出しを作れないよう、フェンスの中の本文の行が「【」「\\」「#（見出しの形）」で
+    始まるときは先頭に「\\」を付け、フェンスの外に書く本文由来の値（file_path、タイトルなど）は
+    改行を「\\n」にエスケープする。印として扱うのはフェンスの外の行だけ。
 
     entry はセッションで通しの E 番号。turn は、その時点までのユーザー発言（作業中の発言、画像だけの
     発言を含む）、コマンド、ユーザーのシェルの入力の数で、最初の発言の前は 0。
@@ -79,6 +82,7 @@ MIN_PART_CHARS = 3000
 PART_MAX_LINES = 1000
 WRAP_CHARS = 1000
 WRAP_MARK = " ↩"
+BODY_HEADING_RE = re.compile(r"#+(\s|$)")
 # 会話のエントリになるイベント。これが 1 つも無いセッションは出力しない。
 CONVERSATION_KINDS = ("user_prompt", "command", "shell_input", "interrupt", "assistant_text", "tool_use",
                       "tool_result", "subagent_report")
@@ -841,6 +845,21 @@ def wrap(text: str) -> List[str]:
     return out
 
 
+def one_line(text: str) -> str:
+    """フェンスの外に書く本文由来の値の改行をエスケープし、前処理の印や見出しの行を作れないようにする。"""
+    return text.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
+
+
+def escape_body_line(line: str) -> str:
+    """フェンスの中の本文の行が、前処理の印（【…】）や見出し（#）と同じ形にならないよう前置きを付ける。
+
+    前置きは「\\」。もともと「\\」で始まる行にも付けるので、先頭の「\\」を 1 つ外せば元に戻る。
+    """
+    if line.startswith(("【", "\\")) or BODY_HEADING_RE.match(line):
+        return "\\" + line
+    return line
+
+
 def fence_for(text: str) -> str:
     longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
     return "`" * max(3, longest + 1)
@@ -932,17 +951,17 @@ def body_parts(entry: Entry) -> List[Tuple[Optional[str], str, bool]]:
 
 def render_entry(entry: Entry, calls: Dict[str, Entry]) -> List[Line]:
     n, t = entry.number, entry.turn
-    lines = [Line("### E%d %s" % (n, heading(entry, calls)), n, t, heading_of=n)]
+    lines = [Line("### E%d %s" % (n, one_line(heading(entry, calls))), n, t, heading_of=n)]
     for label, value, fenced in body_parts(entry):
         if fenced:
             if label is not None:
-                lines.extend(Line(x, n, t) for x in wrap("%s:" % label))
+                lines.extend(Line(x, n, t) for x in wrap("%s:" % one_line(label)))
             f = fence_for(value)
             lines.append(Line(f + "text", n, t))
-            lines.extend(Line(x, n, t, fence=f) for x in wrap(value))
+            lines.extend(Line(escape_body_line(x), n, t, fence=f) for x in wrap(value))
             lines.append(Line(f, n, t))
         else:
-            text = value if label is None else "%s: %s" % (label, value)
+            text = one_line(value) if label is None else "%s: %s" % (one_line(label), one_line(value))
             lines.extend(Line(x, n, t) for x in wrap(text))
     lines.append(Line("", n, t))
     for mark in entry.marks:
@@ -1123,12 +1142,12 @@ def render_session(sid: str, conv: Conversation, header: Dict[str, Any], part_ch
 
 def header_lines(sid: str, header: Dict[str, Any], n: int, total: int, e_range, t_range,
                  mid_start: bool, mid_end: bool, bad: int, oversized: int) -> List[str]:
-    lines = ["# 会話の記録 %s part %d/%d" % (sid, n, total), "",
-             "- タイトル: %s" % (header["title"] or "なし"),
-             "- プロジェクト: %s（ブランチ: %s）" % (header["project_cwd"] or "不明",
-                                              "、".join(header["git_branches"]) or "不明"),
+    lines = ["# 会話の記録 %s part %d/%d" % (one_line(sid), n, total), "",
+             "- タイトル: %s" % one_line(header["title"] or "なし"),
+             "- プロジェクト: %s（ブランチ: %s）" % (one_line(header["project_cwd"] or "不明"),
+                                              one_line("、".join(header["git_branches"]) or "不明")),
              "- 期間: %s 〜 %s" % (header["started_at"] or "不明", header["ended_at"] or "不明"),
-             "- migiude: %s" % header["migiude"]]
+             "- migiude: %s" % one_line(header["migiude"])]
     if e_range[0] is not None:
         start = "ターン %d の途中から" % t_range[0] if mid_start else "ターン %d から" % t_range[0]
         end = "ターン %d の途中まで" % t_range[1] if mid_end else "ターン %d まで" % t_range[1]

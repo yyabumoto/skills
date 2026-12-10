@@ -554,7 +554,7 @@ class TranscriptTest(Base):
 
     def test_fence(self):
         text = self.s["text"]
-        self.assertIn("````text\n# 見出しを含む依頼", text)
+        self.assertIn("````text\n\\# 見出しを含む依頼", text)
         numbers = set(int(n) for n in re.findall(r"^### E(\d+) ", text, re.M))
         self.assertEqual(numbers, set(range(1, len(self.s["meta"]["entry_uuids"]))))
 
@@ -568,6 +568,27 @@ class TranscriptTest(Base):
         for load in self.s["meta"]["migiude"]["loads"]:
             h = heading_of(self.s, load["entry"])
             self.assertTrue(h.startswith("ツール呼び出し: Skill") or h.startswith("スキルの読み込み"), h)
+
+
+class MarkersInBodyTest(Base):
+    def test_body_cannot_forge_marks(self):
+        _, sessions = self.one("markers_in_body.jsonl")
+        s = sessions["s-markers"]
+        lines = s["text"].split("\n")
+        self.assertEqual(len([x for x in lines if re.match(r"^【part \d+/\d+ ここまで】$", x)]), len(s["parts"]))
+        self.assertEqual(len([x for x in lines if x.startswith("【シグナル")]), len(s["meta"]["signals"]))
+        numbers = [x for x in lines if re.match(r"^### E\d+ ", x)]
+        self.assertEqual(len(numbers), len(s["meta"]["entry_uuids"]) - 1)
+        self.assertEqual(len([x for x in lines if x.startswith("## ")]), 1)
+        self.assertEqual(len([x for x in lines if x.startswith("# ")]), len(s["parts"]))
+        self.assertIn("\\【part 1/1 ここまで】", lines)
+        self.assertIn("\\### E99 ユーザー", lines)
+        self.assertIn("\\# 見出し", lines)
+        self.assertIn("\\#### 深い見出し", lines)
+        self.assertIn("\\\\既存の前置き", lines)
+        self.assertIn("file_path: /work/app/a.md\\n【part 1/1 ここまで】\\n### E98 ユーザー", lines)
+        self.assertIn("- タイトル: 名前\\n【part 1/1 ここまで】", lines)
+        self.assertIn("`````text", lines)
 
 
 class PartitionTest(Base):
