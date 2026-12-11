@@ -16,12 +16,13 @@
     index.json
         schema_version, generated_at, args, warnings,
         totals {files, unreadable_files, sessions, empty_sessions, migiude_sessions, bad_json_lines,
-                oversized_lines, transcript_chars, parts, non_human_user_lines},
+                oversized_lines, transcript_chars, parts, non_human_user_lines, unverified_version_sessions},
         sessions[] {session_id, title, meta, parts, transcript_chars, project_cwd, started_at, ended_at,
-                    migiude_loaded, migiude_version, signal_counts, stats}
+                    migiude_loaded, migiude_version, format_verified, signal_counts, stats}
     sessions/<名前>/meta.json
         schema_version, session_id, title, files, project_cwd, cwds, git_branches,
-        claude_code_versions, started_at, ended_at,
+        claude_code_versions, format_check {verified, verified_range, unverified_versions, reason},
+        started_at, ended_at,
         migiude {loaded, loads[] {turn, entry, timestamp, via, name, args}, text_sha256, version},
         parts[] {file, chars, entries [最初, 最後], turns [最初, 最後]},
         entry_uuids（E 番号を添え字にした元の行の uuid。添え字 0 は使わない）,
@@ -1197,6 +1198,24 @@ def header_lines(sid: str, header: Dict[str, Any], n: int, total: int, e_range, 
     return lines
 
 
+def format_check(versions: List[str]) -> Dict[str, Any]:
+    """セッションを記録した Claude Code の版が、形式を確かめた範囲に入っているか。
+
+    版が 1 つも無い、読めない、範囲の外のどれかがあれば verified を偽にする。
+    """
+    unverified = [v for v in versions if not cf.is_verified_version(v)]
+    if not versions:
+        reason = "missing"
+    elif any(cf.parse_version(v) is None for v in unverified):
+        reason = "unparseable"
+    elif unverified:
+        reason = "out_of_range"
+    else:
+        reason = None
+    return {"verified": reason is None, "verified_range": cf.verified_range_text(),
+            "unverified_versions": unverified, "reason": reason}
+
+
 def migiude_label(loaded: bool, version: Optional[Dict[str, Any]]) -> str:
     if not loaded:
         return "読み込みなし"
@@ -1343,7 +1362,9 @@ def _process(args, out_dir: str, rng: Range, warnings: List[str], files: List[Fi
     index_sessions: List[Dict[str, Any]] = []
     totals: Dict[str, Any] = {"files": len(files), "unreadable_files": 0, "sessions": 0, "empty_sessions": 0,
                               "migiude_sessions": 0, "bad_json_lines": 0, "oversized_lines": 0,
-                              "transcript_chars": 0, "parts": 0, "non_human_user_lines": {}}
+                              "transcript_chars": 0, "parts": 0, "non_human_user_lines": {},
+                              "unverified_version_sessions": 0}
+    unverified_versions: Dict[str, int] = {}
     used_names: set = set()
 
     # 3. 会話の記録（セッションごとに読み、書き出したら捨てる）。
@@ -1401,6 +1422,13 @@ def _process(args, out_dir: str, rng: Range, warnings: List[str], files: List[Fi
         signals = [{"id": s["id"], "kind": s["kind"], "detail": s["detail"], "group": s["group"],
                     "turn": s["turn"], "entry": s["entry"], "part": s.get("part")} for s in conv.signals]
         counts = conv.signal_counts()
+        check = format_check(uniq(data.versions))
+        if not check["verified"]:
+            totals["unverified_version_sessions"] += 1
+            for v in check["unverified_versions"]:
+                unverified_versions[v] = unverified_versions.get(v, 0) + 1
+            if check["reason"] == "missing":
+                unverified_versions["(none)"] = unverified_versions.get("(none)", 0) + 1
         meta = {
             "schema_version": SCHEMA_VERSION,
             "session_id": sid,
@@ -1410,6 +1438,7 @@ def _process(args, out_dir: str, rng: Range, warnings: List[str], files: List[Fi
             "cwds": uniq(data.cwds),
             "git_branches": uniq(data.branches),
             "claude_code_versions": uniq(data.versions),
+            "format_check": check,
             "started_at": iso(data.first),
             "ended_at": iso(data.last),
             "migiude": {"loaded": loaded, "loads": conv.loads, "text_sha256": conv.skill_sha, "version": version},
@@ -1445,9 +1474,16 @@ def _process(args, out_dir: str, rng: Range, warnings: List[str], files: List[Fi
             "ended_at": meta["ended_at"],
             "migiude_loaded": loaded,
             "migiude_version": version,
+            "format_verified": check["verified"],
             "signal_counts": counts,
             "stats": stats,
         })
+
+    if totals["unverified_version_sessions"]:
+        detail = ", ".join("%s: %d" % (v, n) for v, n in sorted(unverified_versions.items()))
+        warnings.append("sessions recorded by Claude Code versions whose format is not verified "
+                        "(verified %s): %d sessions (%s)" % (cf.verified_range_text(),
+                                                             totals["unverified_version_sessions"], detail))
 
     for k in sorted(totals["non_human_user_lines"]):
         key, _, value = k.partition("=")

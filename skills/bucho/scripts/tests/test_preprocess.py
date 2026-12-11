@@ -677,6 +677,53 @@ class FenceAtBoundaryTest(Base):
             self.assertTrue(fences_balanced(p))
 
 
+class FormatVersionTest(Base):
+    def session_line(self, sid, version):
+        record = dict(type="user", uuid=sid + "-1", sessionId=sid, timestamp="2026-11-30T09:00:00Z",
+                      message={"role": "user", "content": "x"})
+        if version is not None:
+            record["version"] = version
+        return line(**record)
+
+    def test_versions(self):
+        low, high = preprocess.cf.VERIFIED_CLAUDE_CODE_VERSIONS
+        inside = "%d.%d.%d" % low
+        upper = "%d.%d.%d" % high
+        outside = "%d.%d.%d" % (high[0], high[1], high[2] + 1)
+        text = (self.session_line("s-in", inside) + self.session_line("s-upper", upper)
+                + self.session_line("s-out", outside) + self.session_line("s-none", None)
+                + self.session_line("s-bad", "nightly"))
+        index, sessions = self.run_pp("--path", self.write("ver/v.jsonl", text))
+        checks = {sid: s["meta"]["format_check"] for sid, s in sessions.items()}
+        self.assertTrue(checks["s-in"]["verified"])
+        self.assertTrue(checks["s-upper"]["verified"])
+        self.assertEqual((checks["s-out"]["verified"], checks["s-out"]["reason"]), (False, "out_of_range"))
+        self.assertEqual(checks["s-out"]["unverified_versions"], [outside])
+        self.assertEqual((checks["s-none"]["verified"], checks["s-none"]["reason"]), (False, "missing"))
+        self.assertEqual((checks["s-bad"]["verified"], checks["s-bad"]["reason"]), (False, "unparseable"))
+        self.assertEqual(index["totals"]["unverified_version_sessions"], 3)
+        flags = {s["session_id"]: s["format_verified"] for s in index["sessions"]}
+        self.assertEqual(flags, {"s-in": True, "s-upper": True, "s-out": False, "s-none": False, "s-bad": False})
+        warning = [w for w in index["warnings"] if "not verified" in w]
+        self.assertEqual(len(warning), 1)
+        self.assertIn("3 sessions", warning[0])
+        self.assertIn(outside + ": 1", warning[0])
+
+    def test_numeric_comparison(self):
+        cf = preprocess.cf
+        low, high = cf.VERIFIED_CLAUDE_CODE_VERSIONS
+        self.assertEqual(cf.parse_version("2.1.345"), (2, 1, 345))
+        self.assertIsNone(cf.parse_version("x.y"))
+        self.assertIsNone(cf.parse_version(None))
+        low_s, high_s = ".".join(map(str, low)), ".".join(map(str, high))
+        # 上限の末尾の桁を落とした版（例: 2.1.34）は、文字列では範囲に入るが、数値では範囲の外。
+        tricky = "%d.%d.%s" % (high[0], high[1], str(high[2])[:-1])
+        if low_s <= tricky <= high_s:
+            self.assertFalse(cf.is_verified_version(tricky))
+        self.assertFalse(cf.is_verified_version("%d.%d.%d" % (high[0], high[1], high[2] + 1)))
+        self.assertTrue(cf.is_verified_version(low_s))
+
+
 class WriteFailureTest(Base):
     def test_write_failure_removes_partial_output(self):
         from unittest import mock

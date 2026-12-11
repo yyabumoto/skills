@@ -73,6 +73,13 @@ CONFIG_PATH_RES = (
     ("rules", re.compile(r"/\.claude/rules/.+\.md$")),
 )
 
+# 行の形式（このファイルの判定）を実データで確かめた Claude Code の版の範囲（両端を含む）。
+# 形式は Claude Code の内部形式で版ごとに変わりうるので、範囲の外の版のセッションは警告する。
+# 一覧ではなく範囲にするのは、確かめた版の間に飛びがあり（間の版を使っていないだけ）、
+# 間の版まで警告すると警告が常に出て効かなくなるため。
+VERIFIED_CLAUDE_CODE_VERSIONS = ((2, 1, 335), (2, 1, 345))
+_VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
+
 BASH_COMMAND_HEAD = 20000
 KEY_LENGTH = 12
 
@@ -117,6 +124,27 @@ def parse_timestamp(value: Any) -> Optional[datetime]:
     if dt.tzinfo is None:
         dt = dt.astimezone()
     return dt
+
+
+def parse_version(value: Any) -> Optional[Tuple[int, int, int]]:
+    """「2.1.345」の形の版を数値の組にする。読めなければ None。"""
+    if not isinstance(value, str):
+        return None
+    m = _VERSION_RE.match(value.strip())
+    if not m:
+        return None
+    return int(m.group(1)), int(m.group(2)), int(m.group(3))
+
+
+def is_verified_version(value: Any) -> bool:
+    parsed = parse_version(value)
+    low, high = VERIFIED_CLAUDE_CODE_VERSIONS
+    return parsed is not None and low <= parsed <= high
+
+
+def verified_range_text() -> str:
+    low, high = VERIFIED_CLAUDE_CODE_VERSIONS
+    return "%s-%s" % (".".join(map(str, low)), ".".join(map(str, high)))
 
 
 def strip_system_tags(text: str, user_line: bool) -> str:
