@@ -16,7 +16,10 @@
     index.json
         schema_version, generated_at, args, warnings,
         totals {files, unreadable_files, sessions, empty_sessions, migiude_sessions, bad_json_lines,
-                oversized_lines, transcript_chars, parts, non_human_user_lines, unverified_version_sessions},
+                oversized_lines, transcript_chars, parts, non_human_user_lines, unverified_version_sessions,
+                unverified_version_sessions_not_written, unrecognized_types},
+        totals の non_human_user_lines、unverified_version_sessions、unrecognized_types は、範囲に入った
+        すべてのセッション（中身が無い、--only-migiude で外したものを含む）で数える。
         sessions[] {session_id, title, meta, parts, transcript_chars, project_cwd, started_at, ended_at,
                     migiude_loaded, migiude_version, format_verified, signal_counts, stats}
     sessions/<名前>/meta.json
@@ -30,7 +33,8 @@
         signal_counts, stats {user_turns, assistant_messages, tool_calls, tool_errors, tool_error_rate,
                               turns_to_first_edit, duration_seconds, subagent_files},
         parse {lines, duplicate_lines, bad_json_count, bad_json_lines, oversized_count, oversized_lines,
-               unknown_types, non_human_user_lines}
+               unknown_types（イベントにしなかった行の種類）, unrecognized_types（そのうち形を確かめていない種類）,
+               non_human_user_lines}
     sessions/<名前>/part-001.md, part-002.md, …
         会話の記録。読む順はファイル名の数字の順。
 
@@ -445,6 +449,7 @@ class SessionData:
         self.bad: List[int] = []
         self.oversized: List[int] = []
         self.unknown_types: Dict[str, int] = {}
+        self.unrecognized_types: Dict[str, int] = {}
         self.non_human: Dict[str, int] = {}
 
 
@@ -502,6 +507,8 @@ def read_session(session_id: str, files: List[FileInfo], args, reads: Reads) -> 
             if not cf.is_event_line(record):
                 name = cf.record_type(record) or "(none)"
                 data.unknown_types[name] = data.unknown_types.get(name, 0) + 1
+                if not cf.is_known_non_event_type(cf.record_type(record)):
+                    data.unrecognized_types[name] = data.unrecognized_types.get(name, 0) + 1
                 title = cf.custom_title(record)
                 if title is not None:
                     data.title = title
@@ -1363,7 +1370,8 @@ def _process(args, out_dir: str, rng: Range, warnings: List[str], files: List[Fi
     totals: Dict[str, Any] = {"files": len(files), "unreadable_files": 0, "sessions": 0, "empty_sessions": 0,
                               "migiude_sessions": 0, "bad_json_lines": 0, "oversized_lines": 0,
                               "transcript_chars": 0, "parts": 0, "non_human_user_lines": {},
-                              "unverified_version_sessions": 0}
+                              "unverified_version_sessions": 0, "unverified_version_sessions_not_written": 0,
+                              "unrecognized_types": {}}
     unverified_versions: Dict[str, int] = {}
     used_names: set = set()
 
@@ -1376,8 +1384,23 @@ def _process(args, out_dir: str, rng: Range, warnings: List[str], files: List[Fi
             continue
         for k, v in data.non_human.items():
             totals["non_human_user_lines"][k] = totals["non_human_user_lines"].get(k, 0) + v
+        for k, v in data.unrecognized_types.items():
+            totals["unrecognized_types"][k] = totals["unrecognized_types"].get(k, 0) + v
+        # 形式が変わると、migiude の読み込みやイベントを検出できずに下で外れうるので、外す前に確かめる。
+        check = format_check(uniq(data.versions))
+        # 版のキーを持たない種類の行（queue-operation など）だけのセッションは、版が無くて当然なので数えない。
+        # 行の種類が変わったことは unrecognized_types で分かる。
+        if not data.versions and not data.events:
+            check["verified"] = True
+            check["reason"] = None
+        if not check["verified"]:
+            totals["unverified_version_sessions"] += 1
+            for v in check["unverified_versions"] or ["(none)"]:
+                unverified_versions[v] = unverified_versions.get(v, 0) + 1
         if not any(e.kind in CONVERSATION_KINDS for e in data.events):
             totals["empty_sessions"] += 1
+            if not check["verified"]:
+                totals["unverified_version_sessions_not_written"] += 1
             if sid in rng.sessions or any(f.stem in rng.sessions for f in sfiles):
                 warnings.append("session has no conversation: %s" % sid)
             continue
@@ -1387,6 +1410,8 @@ def _process(args, out_dir: str, rng: Range, warnings: List[str], files: List[Fi
         if loaded:
             totals["migiude_sessions"] += 1
         if args.only_migiude and not loaded:
+            if not check["verified"]:
+                totals["unverified_version_sessions_not_written"] += 1
             continue
         version = None
         if loaded:
@@ -1422,13 +1447,6 @@ def _process(args, out_dir: str, rng: Range, warnings: List[str], files: List[Fi
         signals = [{"id": s["id"], "kind": s["kind"], "detail": s["detail"], "group": s["group"],
                     "turn": s["turn"], "entry": s["entry"], "part": s.get("part")} for s in conv.signals]
         counts = conv.signal_counts()
-        check = format_check(uniq(data.versions))
-        if not check["verified"]:
-            totals["unverified_version_sessions"] += 1
-            for v in check["unverified_versions"]:
-                unverified_versions[v] = unverified_versions.get(v, 0) + 1
-            if check["reason"] == "missing":
-                unverified_versions["(none)"] = unverified_versions.get("(none)", 0) + 1
         meta = {
             "schema_version": SCHEMA_VERSION,
             "session_id": sid,
@@ -1455,6 +1473,7 @@ def _process(args, out_dir: str, rng: Range, warnings: List[str], files: List[Fi
                 "oversized_count": len(data.oversized),
                 "oversized_lines": data.oversized[:MAX_LINE_NUMBERS],
                 "unknown_types": data.unknown_types,
+                "unrecognized_types": data.unrecognized_types,
                 "non_human_user_lines": data.non_human,
             },
         }
@@ -1481,9 +1500,14 @@ def _process(args, out_dir: str, rng: Range, warnings: List[str], files: List[Fi
 
     if totals["unverified_version_sessions"]:
         detail = ", ".join("%s: %d" % (v, n) for v, n in sorted(unverified_versions.items()))
+        not_written = totals["unverified_version_sessions_not_written"]
         warnings.append("sessions recorded by Claude Code versions whose format is not verified "
-                        "(verified %s): %d sessions (%s)" % (cf.verified_range_text(),
-                                                             totals["unverified_version_sessions"], detail))
+                        "(verified %s): %d sessions, %d written, %d not written (%s)" % (
+                            cf.verified_range_text(), totals["unverified_version_sessions"],
+                            totals["unverified_version_sessions"] - not_written, not_written, detail))
+    if totals["unrecognized_types"]:
+        detail = ", ".join("%s: %d" % (k, n) for k, n in sorted(totals["unrecognized_types"].items()))
+        warnings.append("lines of unrecognized types were not read (%s)" % detail)
 
     for k in sorted(totals["non_human_user_lines"]):
         key, _, value = k.partition("=")

@@ -299,6 +299,9 @@ class EmptyAndReminderTest(Base):
         self.assertEqual(set(sessions), {"s-real"})
         self.assertEqual(index["totals"]["empty_sessions"], 1)
         self.assertEqual(index["totals"]["sessions"], 1)
+        # 版のキーを持たない行だけの local_ のセッションは、版が無くても数えない（s-real だけ）。
+        self.assertEqual(index["totals"]["unverified_version_sessions"], 1)
+        self.assertEqual(index["totals"]["unverified_version_sessions_not_written"], 0)
         index, _ = self.one("local_session.jsonl", "--session", "local_0001")
         self.assertIn("session has no conversation: local_0001", index["warnings"])
 
@@ -710,18 +713,65 @@ class FormatVersionTest(Base):
         self.assertIn(outside + ": 1", warning[0])
 
     def test_numeric_comparison(self):
+        from unittest import mock
         cf = preprocess.cf
-        low, high = cf.VERIFIED_CLAUDE_CODE_VERSIONS
         self.assertEqual(cf.parse_version("2.1.345"), (2, 1, 345))
         self.assertIsNone(cf.parse_version("x.y"))
         self.assertIsNone(cf.parse_version(None))
-        low_s, high_s = ".".join(map(str, low)), ".".join(map(str, high))
-        # 上限の末尾の桁を落とした版（例: 2.1.34）は、文字列では範囲に入るが、数値では範囲の外。
-        tricky = "%d.%d.%s" % (high[0], high[1], str(high[2])[:-1])
-        if low_s <= tricky <= high_s:
-            self.assertFalse(cf.is_verified_version(tricky))
-        self.assertFalse(cf.is_verified_version("%d.%d.%d" % (high[0], high[1], high[2] + 1)))
-        self.assertTrue(cf.is_verified_version(low_s))
+        self.assertIsNone(cf.parse_version("2.1.345-beta"))
+        with mock.patch.object(cf, "VERIFIED_CLAUDE_CODE_VERSIONS", ((2, 1, 335), (2, 1, 345))):
+            # 文字列で比べると "2.1.34" と "2.1.1000" は範囲に入る・入らないを誤る。
+            self.assertFalse(cf.is_verified_version("2.1.34"))
+            self.assertFalse(cf.is_verified_version("2.1.1000"))
+            self.assertFalse(cf.is_verified_version("2.1.334"))
+            self.assertFalse(cf.is_verified_version("2.1.346"))
+            self.assertFalse(cf.is_verified_version("2.1.345-beta"))
+            self.assertTrue(cf.is_verified_version("2.1.335"))
+            self.assertTrue(cf.is_verified_version("2.1.340"))
+            self.assertTrue(cf.is_verified_version("2.1.345"))
+
+    def test_multiple_versions_reason(self):
+        low, high = preprocess.cf.VERIFIED_CLAUDE_CODE_VERSIONS
+        inside = "%d.%d.%d" % low
+        outside = "%d.%d.%d" % (high[0], high[1], high[2] + 1)
+        below = "%d.%d.%d" % (low[0], low[1], low[2] - 1)
+        self.assertEqual(preprocess.format_check([inside, outside])["reason"], "out_of_range")
+        self.assertEqual(preprocess.format_check([inside, outside])["unverified_versions"], [outside])
+        self.assertEqual(preprocess.format_check([outside, "nightly"])["reason"], "unparseable")
+        self.assertEqual(preprocess.format_check([below])["reason"], "out_of_range")
+        self.assertTrue(preprocess.format_check([inside])["verified"])
+
+    def test_sessions_not_written_are_checked(self):
+        low, high = preprocess.cf.VERIFIED_CLAUDE_CODE_VERSIONS
+        inside = "%d.%d.%d" % low
+        outside = "%d.%d.%d" % (high[0], high[1], high[2] + 1)
+        text = self.session_line("s-plain", outside)
+        text += line(type="pr-link", sessionId="s-empty", version=outside, timestamp="2026-11-30T09:00:00Z")
+        text += line(type="brand-new-type", sessionId="s-empty", timestamp="2026-11-30T09:00:01Z")
+        text += line(type="assistant", uuid="m1", sessionId="s-mig", version=inside, timestamp="2026-11-30T09:00:00Z",
+                     message={"id": "m1", "role": "assistant", "content": [
+                         {"type": "tool_use", "id": "t1", "name": "Skill", "input": {"skill": "migiude"}}]})
+        index, sessions = self.run_pp("--path", self.write("ver/w.jsonl", text), "--only-migiude")
+        self.assertEqual(set(sessions), {"s-mig"})
+        totals = index["totals"]
+        self.assertEqual(totals["unverified_version_sessions"], 2)
+        self.assertEqual(totals["unverified_version_sessions_not_written"], 2)
+        warning = [w for w in index["warnings"] if "not verified" in w][0]
+        self.assertIn("2 sessions, 0 written, 2 not written", warning)
+        self.assertIn(outside + ": 2", warning)
+        self.assertEqual(totals["unrecognized_types"], {"brand-new-type": 1})
+        self.assertTrue(any("unrecognized types" in w and "brand-new-type: 1" in w for w in index["warnings"]))
+
+    def test_unrecognized_types_in_meta(self):
+        low = preprocess.cf.VERIFIED_CLAUDE_CODE_VERSIONS[0]
+        text = self.session_line("s-t", "%d.%d.%d" % low)
+        text += line(type="custom-title", sessionId="s-t", customTitle="名前")
+        text += line(type="future-thing", sessionId="s-t")
+        index, sessions = self.run_pp("--path", self.write("ver/t.jsonl", text))
+        parse = sessions["s-t"]["meta"]["parse"]
+        self.assertEqual(parse["unknown_types"], {"custom-title": 1, "future-thing": 1})
+        self.assertEqual(parse["unrecognized_types"], {"future-thing": 1})
+        self.assertEqual(index["totals"]["unrecognized_types"], {"future-thing": 1})
 
 
 class WriteFailureTest(Base):

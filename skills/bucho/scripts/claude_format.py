@@ -78,7 +78,16 @@ CONFIG_PATH_RES = (
 # 一覧ではなく範囲にするのは、確かめた版の間に飛びがあり（間の版を使っていないだけ）、
 # 間の版まで警告すると警告が常に出て効かなくなるため。
 VERIFIED_CLAUDE_CODE_VERSIONS = ((2, 1, 335), (2, 1, 345))
-_VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
+# 接尾辞付き（2.1.345-beta など）は形式を確かめていないので、読めない版として扱う。
+_VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+# イベントにしない行の種類のうち、実データで形を確かめたもの（会話の本文を持たない、または
+# api-request-blob のように会話の写しで、読むと重複する）。これ以外の種類は、形式が変わった
+# 印として数える。
+KNOWN_NON_EVENT_TYPES = (
+    "attachment", "api-request", "api-request-blob", "api-request-route", "api-request-shape",
+    "agent-name", "atis-latch", "cost-state", "custom-title", "file-history-delta",
+    "file-history-snapshot", "last-prompt", "mode", "pr-link", "queue-operation", "tools-used",
+)
 
 BASH_COMMAND_HEAD = 20000
 KEY_LENGTH = 12
@@ -140,6 +149,10 @@ def is_verified_version(value: Any) -> bool:
     parsed = parse_version(value)
     low, high = VERIFIED_CLAUDE_CODE_VERSIONS
     return parsed is not None and low <= parsed <= high
+
+
+def is_known_non_event_type(type_name: Optional[str]) -> bool:
+    return type_name in KNOWN_NON_EVENT_TYPES
 
 
 def verified_range_text() -> str:
