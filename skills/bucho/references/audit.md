@@ -19,7 +19,7 @@ pre/
 
 | フィールド | 意味 |
 |---|---|
-| `warnings` | 見つからないセッション ID、開けないファイル、git の失敗、形を確かめていない由来の user 行など |
+| `warnings` | 見つからないセッション ID、開けないファイル、git の失敗、形を確かめていない由来の user 行、形式を確かめていない Claude Code の版のセッションなど |
 | `totals` | 候補のファイル数、開けなかったファイル数、出力したセッション数、中身が無く出力しなかったセッション数、migiude が読み込まれたセッション数、壊れた行・巨大な行の数、会話の記録の文字数と part の数、発言にしなかった user 行の由来ごとの数（`non_human_user_lines`） |
 | `sessions[].meta` / `parts` | `meta.json` と part の相対パス（読む順） |
 | `sessions[].transcript_chars` | 会話の記録の文字数（分析を始める前の規模の確認に使う） |
@@ -31,6 +31,7 @@ pre/
 | フィールド | 意味 |
 |---|---|
 | `title`、`project_cwd`、`cwds`、`git_branches`、`started_at`、`ended_at` | セッションの名前、作業したディレクトリとブランチ、期間 |
+| `claude_code_versions`、`format_check` | セッションを記録した Claude Code の版と、それが形式を確かめた版の範囲に入るか（`verified`、範囲の外・読めない・無いときの `reason`）。入らないセッションでは、会話の記録に取りこぼしがありうる |
 | `migiude.loads` | 読み込まれた箇所（`turn`、`entry`、`via`）。`via` は `skill_tool`（Skill ツール）、`slash_command`、`skill_text`（スキルの本文の行） |
 | `migiude.version` | 版。`method` は `content`（本文が一致）、`content_time`（本文は一致したが references の違う tag が複数あり、時刻で選んだ）、`time`（本文で特定できず時刻で選んだ）、`unknown`。`approximate` が真なら時刻で近似した版 |
 | `parts` | part ごとのファイル名、文字数、含む E 番号とターンの範囲 |

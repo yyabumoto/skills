@@ -58,13 +58,18 @@ migiude を良くするための監査。過去のセッションで migiude が
    ```
 
 4. 終了コードで分ける。
-   - 0: 続ける。`index.json` の `warnings` と `totals`（`unreadable_files`、`bad_json_lines`、`oversized_lines`、`empty_sessions`、`non_human_user_lines`）を確かめ、0 でない件数と warnings はレポートの「対象」の節に書く。`warnings` に `user lines with unknown turnOrigin` や `unknown origin.kind` があれば、形を確かめていない由来の user 行を発言にしなかったことを示す。人の発言を取りこぼしているおそれとして「対象」に書く。
+   - 0: 続ける。`index.json` の `warnings` と `totals`（`unreadable_files`、`bad_json_lines`、`oversized_lines`、`empty_sessions`、`non_human_user_lines`、`unverified_version_sessions`）を確かめ、0 でない件数と warnings はレポートの「対象」の節に書く。次の 3 つは、どれも行の形式が前処理の想定と違うかもしれない印なので、まとめて「取りこぼしのおそれ」として「対象」に書き、ユーザーに伝える。
+     - `warnings` の `sessions recorded by Claude Code versions whose format is not verified`（`totals.unverified_version_sessions`）: 形式を確かめていない版のセッションがある。
+     - `warnings` の `user lines with unknown turnOrigin` や `unknown origin.kind`: 形を確かめていない由来の user 行を発言にしなかった。人の発言を取りこぼしているおそれがある。
+     - 各セッションの `meta.json` の `parse.unknown_types` に、見たことのない行の種類がある。
    - 2: 範囲の引数か出力先の誤り。stderr の内容を直して実行し直す。
    - 3: 対象のファイルを 1 つも開けなかった。[references/troubleshooting.md](references/troubleshooting.md) に従い、読めない場所と進め方をユーザーに伝えて止める。
    - それ以外（1 など）: スクリプトの不具合。stderr を添えて伝え、止める。
 5. migiude が読み込まれたセッションが 0 件なら、その旨と範囲を伝え、3（分析）を飛ばす。
    - 記録に `pending` の提案があれば、4〜6（集約、レポートと一覧、採否と PR）は記録の提案だけで行う。
    - 無ければ 4〜6 も飛ばして 7（個人設定の削除）と 8（記録）に進む。レポートは「対象」「個人設定の削除」「削除候補」の節だけで書く（7 で消す前に対象を載せるため）。
+
+セッション履歴の JSONL の行の形式は Claude Code の内部形式で、版ごとに変わる（[公式ドキュメントの "Where transcripts are stored"](https://code.claude.com/docs/en/sessions.md)）。前処理の形式に依存する判定は `scripts/claude_format.py` に集め、形式を実データで確かめた版の範囲を `VERIFIED_CLAUDE_CODE_VERSIONS` に置いてある。上の警告が出たら、実データで行の形を確かめ、`claude_format.py` の判定と確かめた版の範囲を更新する。これは skills リポジトリへの変更として、migiude に従って進める（監査とは別の作業にする）。
 
 前処理や後の手順が、読み取りや書き込みの拒否で止まったときは [references/troubleshooting.md](references/troubleshooting.md) を見る。会話の記録（`index.json`、`meta.json`、part）の読み方は [references/audit.md](references/audit.md) の「会話の記録の読み方」、出力のスキーマはスクリプトの docstring（`python3 <scripts>/preprocess.py --help` で引数）にある。
 
