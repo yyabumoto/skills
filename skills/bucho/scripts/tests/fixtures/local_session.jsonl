@@ -1,0 +1,4 @@
+{"type":"user","uuid":"ls-01","sessionId":"s-real","timestamp":"2026-11-22T09:00:00.000Z","cwd":"/work/app","message":{"role":"user","content":"ログを見て"}}
+{"type":"queue-operation","operation":"enqueue","sessionId":"local_0001","timestamp":"2026-11-22T09:00:01.000Z","content":"x"}
+{"type":"file-history-snapshot","sessionId":"local_0001","messageId":"m1","snapshot":{"trackedFileBackups":{}}}
+{"type":"assistant","uuid":"ls-02","sessionId":"s-real","timestamp":"2026-11-22T09:00:05.000Z","cwd":"/work/app","message":{"id":"msg_ls1","role":"assistant","content":[{"type":"text","text":"見る。"}]}}

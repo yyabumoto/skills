@@ -1,0 +1,9 @@
+{"type":"user","uuid":"sr-01","sessionId":"s-reminder","timestamp":"2026-11-21T09:00:00.000Z","cwd":"/work/app","message":{"role":"user","content":"<system-reminder>\nThe date has changed.\n</system-reminder>"}}
+{"type":"user","uuid":"sr-02","sessionId":"s-reminder","timestamp":"2026-11-21T09:00:01.000Z","cwd":"/work/app","message":{"role":"user","content":[{"type":"text","text":"<system-reminder>注記だけの行</system-reminder>\n"}]}}
+{"type":"user","uuid":"sr-03","sessionId":"s-reminder","timestamp":"2026-11-21T09:00:02.000Z","cwd":"/work/app","message":{"role":"user","content":"<system-reminder>前の注記</system-reminder>\n設定画面を直して\n<system-reminder>後ろの注記</system-reminder>"}}
+{"type":"assistant","uuid":"sr-04","sessionId":"s-reminder","timestamp":"2026-11-21T09:00:05.000Z","cwd":"/work/app","message":{"id":"msg_sr1","role":"assistant","content":[{"type":"text","text":"直す。"}]}}
+{"type":"user","uuid":"sr-05","sessionId":"s-reminder","timestamp":"2026-11-21T09:00:06.000Z","cwd":"/work/app","turnOrigin":"host_synthetic","message":{"role":"user","content":"<side-sessions-event>サブセッションが終わった</side-sessions-event>\n<system-reminder>注記</system-reminder>"}}
+{"type":"user","uuid":"sr-06","sessionId":"s-reminder","timestamp":"2026-11-21T09:00:07.000Z","cwd":"/work/app","turnOrigin":"host_synthetic","message":{"role":"user","content":"タグの無い合成の文"}}
+{"type":"user","uuid":"sr-07","sessionId":"s-reminder","timestamp":"2026-11-21T09:00:08.000Z","cwd":"/work/app","turnOrigin":"human","origin":{"kind":"human"},"message":{"role":"user","content":"人が打った発言"}}
+{"type":"user","uuid":"sr-08","sessionId":"s-reminder","timestamp":"2026-11-21T09:00:09.000Z","cwd":"/work/app","message":{"role":"user","content":"キーの無い発言"}}
+{"type":"user","uuid":"sr-09","sessionId":"s-reminder","timestamp":"2026-11-21T09:00:10.000Z","cwd":"/work/app","turnOrigin":"mystery_origin","message":{"role":"user","content":"知らない由来の行"}}

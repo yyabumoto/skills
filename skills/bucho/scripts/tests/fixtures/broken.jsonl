@@ -1,0 +1,7 @@
+{"type":"user","uuid":"br-01","sessionId":"s-broken","timestamp":"2026-11-15T09:00:00.000Z","cwd":"/work/app","message":{"role":"user","content":"始める"}}
+{"type":"user","uuid":"br-02","sessionId":"s-broken","timestamp":"2026-11-15T09:00:01.000Z", "message": {broken
+{"type":"user","uuid":"br-03","sessionId":"s-broken","timestamp":"2026-11-15T09:00:02.000Z","cwd":"/work/app","message":{"role":"user","content":null}}
+{"type":"mystery-type","uuid":"br-04","sessionId":"s-broken","timestamp":"2026-11-15T09:00:03.000Z","payload":1}
+{"type":"assistant","uuid":"br-05","sessionId":"s-broken","cwd":"/work/app","message":{"id":"msg_br1","role":"assistant","content":[{"type":"tool_use","id":"tb1","name":"Bash","input":"not a dict"}]}}
+{"type":"user","uuid":"br-06","sessionId":"s-broken","timestamp":"not-a-time","cwd":"/work/app","message":{"role":"user","content":"続ける"}}
+{"type":"user","uuid":"br-07","sessionId":"s-broken","timestamp":"2026-11-15T09:10:00.000Z","cwd":"/work/app","message":{"role":"user","content":"終わり"}}
