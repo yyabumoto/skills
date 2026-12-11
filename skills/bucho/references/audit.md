@@ -19,8 +19,9 @@ pre/
 
 | フィールド | 意味 |
 |---|---|
-| `warnings` | 見つからないセッション ID、開けないファイル、git の失敗、形を確かめていない由来の user 行、形式を確かめていない Claude Code の版のセッションなど |
-| `totals` | 候補のファイル数、開けなかったファイル数、出力したセッション数、中身が無く出力しなかったセッション数、migiude が読み込まれたセッション数、壊れた行・巨大な行の数、会話の記録の文字数と part の数、発言にしなかった user 行の由来ごとの数（`non_human_user_lines`） |
+| `warnings` | 見つからないセッション ID、開けないファイル、git の失敗、形を確かめていない由来の user 行、形式を確かめていない Claude Code の版のセッション、形を確かめていない種類の行など |
+| `totals` | 候補のファイル数、開けなかったファイル数、出力したセッション数、中身が無く出力しなかったセッション数、migiude が読み込まれたセッション数、壊れた行・巨大な行の数、会話の記録の文字数と part の数、発言にしなかった user 行の由来ごとの数（`non_human_user_lines`）、形式を確かめていない版のセッション数（`unverified_version_sessions`。うち出力しなかった数は `unverified_version_sessions_not_written`）、形を確かめていない行の種類ごとの数（`unrecognized_types`）。最後の 3 つと `non_human_user_lines` は、出力しなかったセッションの分も含む |
+| `sessions[].format_verified` | そのセッションの版が、形式を確かめた範囲に入るか。`meta.json` の `format_check.verified` と同じ |
 | `sessions[].meta` / `parts` | `meta.json` と part の相対パス（読む順） |
 | `sessions[].transcript_chars` | 会話の記録の文字数（分析を始める前の規模の確認に使う） |
 | `sessions[].migiude_version` | 版（`tag`、`method`、`approximate`）。`meta.json` の `migiude.version` と同じ |
@@ -38,7 +39,7 @@ pre/
 | `entry_uuids` | E 番号を添え字にした、そのエントリの元の行の `uuid`（添え字 0 は使わない）。根拠の記録に使う |
 | `signals` | シグナルの印の一覧（`id`、`kind`、`detail`、`group`、`turn`、`entry`、`part`）。印は part の中の該当のエントリの直後にある |
 | `stats` | 発言の数、応答の数、ツール呼び出しとエラーの数、エラー率、最初の編集までのターン数、所要時間（待ち時間を含む） |
-| `parse` | 読めなかった行（壊れた JSON、巨大な行）の数と行番号、重複した行の数、イベントにしなかった行の種類、発言にしなかった user 行の由来 |
+| `parse` | 読めなかった行（壊れた JSON、巨大な行）の数と行番号、重複した行の数、イベントにしなかった行の種類（`unknown_types`。形を確かめた種類を含む）、そのうち形を確かめていない種類（`unrecognized_types`）、発言にしなかった user 行の由来 |
 
 ### part の書式
 
