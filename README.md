@@ -5,6 +5,7 @@
 | スキル | 内容 |
 |---|---|
 | [migiude](skills/migiude/SKILL.md) | AI と一緒にソフトウェアを開発するためのフロー |
+| [bucho](skills/bucho/SKILL.md) | 過去のセッションを監査して migiude の改善を提案する |
 
 ## インストール
 

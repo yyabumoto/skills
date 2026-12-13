@@ -1,0 +1,4 @@
+{"type":"user","uuid":"sc-01","sessionId":"s-side","timestamp":"2026-11-17T09:00:00.000Z","cwd":"/work/app","isSidechain":false,"message":{"role":"user","content":"調べて"}}
+{"type":"user","uuid":"sc-02","sessionId":"s-side","timestamp":"2026-11-17T09:00:01.000Z","cwd":"/work/app","isSidechain":true,"message":{"role":"user","content":"サブエージェントへのブリーフ"}}
+{"type":"assistant","uuid":"sc-03","sessionId":"s-side","timestamp":"2026-11-17T09:00:02.000Z","cwd":"/work/app","isSidechain":true,"message":{"id":"msg_sc1","role":"assistant","content":[{"type":"tool_use","id":"ts1","name":"Bash","input":{"command":"ls"}}]}}
+{"type":"assistant","uuid":"sc-04","sessionId":"s-side","timestamp":"2026-11-17T09:00:03.000Z","cwd":"/work/app","isSidechain":false,"message":{"id":"msg_sc2","role":"assistant","content":[{"type":"text","text":"終わった。"}]}}

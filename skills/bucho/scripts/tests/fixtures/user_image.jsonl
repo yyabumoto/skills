@@ -1,0 +1,4 @@
+{"type":"user","uuid":"im-01","sessionId":"s-image","timestamp":"2026-11-10T09:00:00.000Z","cwd":"/work/app","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}},{"type":"text","text":"この画面のずれを直して"}]}}
+{"type":"assistant","uuid":"im-02","sessionId":"s-image","timestamp":"2026-11-10T09:00:03.000Z","cwd":"/work/app","message":{"id":"msg_im1","role":"assistant","content":[{"type":"text","text":"見る。"}]}}
+{"type":"user","uuid":"im-03","sessionId":"s-image","timestamp":"2026-11-10T09:00:10.000Z","cwd":"/work/app","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}]}}
+{"type":"user","uuid":"im-04","sessionId":"s-image","timestamp":"2026-11-10T09:00:20.000Z","cwd":"/work/app","message":{"role":"user","content":"右上のボタンも"}}
