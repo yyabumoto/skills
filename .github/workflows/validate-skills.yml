@@ -22,3 +22,27 @@ jobs:
             exit 0
           fi
           gh skill publish --dry-run
+
+  test-scripts:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.9 is the oldest Python the bundled scripts support.
+        python-version: ["3.9", "3.x"]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run unit tests of bundled scripts
+        run: |
+          shopt -s nullglob
+          # The tests import the scripts as top-level modules, so run unittest from the scripts directory.
+          for tests in skills/*/scripts/tests; do
+            dir="${tests%/tests}"
+            echo "Running tests in ${dir}"
+            (cd "$dir" && python3 -m unittest)
+          done
