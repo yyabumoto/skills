@@ -88,7 +88,7 @@ description: AI と一緒にソフトウェアを開発するためのフロー�
 
 - **明示の指示を待つ操作**: 既存 PR の本文などの手動更新、外部文書（Wiki、チケット、チャット）への投稿や更新、マージ、デプロイ。ただし「[本筋以外の発見](#本筋以外の発見)」によるチケットの新規起票は、指示を待たずに行う。
 - コミットは**意味の単位に分ける**。量が多いときは先に「どのファイルをどのコミットにするか」の計画を挙げて承認を得る。今回の依頼に含まれる変更だけをコミットする。
-- コミットメッセージは [Conventional Commits](https://www.conventionalcommits.org) に従う。type は英語、タイトルと本文は日本語で書く（[references/writing.md](references/writing.md)）。PR 本文の形式は、リポジトリの既存の PR とテンプレートに合わせる。
+- コミットメッセージは [Conventional Commits](https://www.conventionalcommits.org) に従う。type は英語で書き、タイトルと本文の言語はリポジトリの定めと慣習に合わせ、なければ英語にする（[references/writing.md](references/writing.md)）。PR 本文の形式は、リポジトリの既存の PR とテンプレートに合わせる。
 - 実装・修正は、自己検証と差分のセルフレビューを終えたら、明示の指示を待たずに作業ブランチを push し、PR を作成する。既存 PR の対応では、そのブランチに push する。続けて CI を確認し、指摘に対応する。詳細は [references/review.md](references/review.md)。
 - 取り消しには履歴を書き換える操作（rebase、force push）より revert を優先する。履歴を書き換える必要があるならユーザーに確認する。
 
